@@ -253,7 +253,9 @@ jobs:
         run: bash scripts/install-lsp-servers.sh
 
       - name: Run LSP benchmarks (base vs PR head, interleaved)
-        timeout-minutes: 15
+        # Each round starts every server cold three times on both sides, so
+        # the step grows with every language the registry gains.
+        timeout-minutes: 30
         # Same base resolution as the bench job.
         run: |
           BASE_SHA="${{ github.event.pull_request.base.sha }}"
