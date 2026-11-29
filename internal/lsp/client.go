@@ -79,6 +79,9 @@ type Client struct {
 	progressMu     sync.Mutex
 	progressActive map[string]bool
 	progressSeen   bool
+	// status is the last experimental/serverStatus (rust-analyzer), nil
+	// until one arrives.
+	status *serverStatus
 
 	// settings answers the server's workspace/configuration pulls, keyed by
 	// section name.
@@ -196,8 +199,11 @@ func (c *Client) dispatch(msg jsonrpcMessage) {
 		if msg.ID != nil {
 			c.respondToServerRequest(msg)
 		}
-		if msg.Method == "$/progress" {
+		switch msg.Method {
+		case "$/progress":
 			c.trackProgress(msg.Params)
+		case "experimental/serverStatus":
+			c.trackStatus(msg.Params)
 		}
 		// Other notifications (window/showMessage, publishDiagnostics, ...)
 		// are intentionally ignored.
@@ -245,9 +251,30 @@ func (c *Client) trackProgress(params json.RawMessage) {
 	}
 }
 
+// serverStatus is rust-analyzer's experimental/serverStatus. Its phases
+// (cargo metadata, crate graph, sysroot scan) are separate progress tokens
+// with gaps between them, so no progress may be active while the workspace
+// is still unloaded; quiescent is the one signal that spans them all.
+type serverStatus struct {
+	Quiescent bool `json:"quiescent"`
+}
+
+func (c *Client) trackStatus(params json.RawMessage) {
+	var st serverStatus
+	if err := json.Unmarshal(params, &st); err != nil {
+		return
+	}
+	c.progressMu.Lock()
+	defer c.progressMu.Unlock()
+	c.status = &st
+}
+
 func (c *Client) progressState() (seen, busy bool) {
 	c.progressMu.Lock()
 	defer c.progressMu.Unlock()
+	if c.status != nil {
+		return true, !c.status.Quiescent
+	}
 	return c.progressSeen, len(c.progressActive) > 0
 }
 
@@ -422,6 +449,8 @@ func (c *Client) Initialize(rootDir string, initOpts map[string]any) error {
 		// Opting in is what makes the server report its startup work at
 		// all — WaitReady has nothing to wait on without this.
 		"window": map[string]any{"workDoneProgress": true},
+		// rust-analyzer reports readiness this way (see serverStatus).
+		"experimental": map[string]any{"serverStatusNotification": true},
 		"textDocument": map[string]any{
 			"hover": map[string]any{
 				"contentFormat": []string{"markdown", "plaintext"},

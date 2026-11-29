@@ -756,6 +756,45 @@ func TestWaitReadyWaitsOutReportedWork(t *testing.T) {
 	}
 }
 
+// rust-analyzer loads a workspace in phases, each its own progress token,
+// with moments between them when none is active. Its serverStatus is what
+// says the load is over.
+func TestWaitReadyWaitsForQuiescentStatus(t *testing.T) {
+	t.Parallel()
+
+	fs := startFake(nil)
+	defer fs.client.Close()
+	if err := fs.client.Initialize("/tmp/repo", nil); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	sendStatus := func(quiescent bool) {
+		fs.send(map[string]any{"jsonrpc": "2.0", "method": "experimental/serverStatus", "params": map[string]any{
+			"health": "ok", "quiescent": quiescent,
+		}})
+	}
+	sendStatus(false)
+	fs.sendProgress("fetching", "begin")
+	fs.sendProgress("fetching", "end")
+
+	done := make(chan struct{})
+	go func() {
+		fs.client.WaitReady(time.Second, 5*time.Second)
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("WaitReady returned between two loading phases")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	sendStatus(true)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("WaitReady did not return once the server was quiescent")
+	}
+}
+
 func TestWaitReadyProceedsWhenServerReportsNothing(t *testing.T) {
 	t.Parallel()
 

@@ -241,6 +241,20 @@ var languages = []*Language{
 		IDByExt:        map[string]string{"java": "java"},
 		SparsePatterns: []string{"*.java"},
 	},
+	{
+		Name:    "rust",
+		Command: []string{"rust-analyzer"},
+		// rustInitOptions keeps build scripts and proc macros from running,
+		// but cargo still runs what a tree's .cargo/config.toml names (a
+		// rustc-wrapper): tree code, which is why a PR review offers no
+		// server without the sandbox.
+		IDByExt:        map[string]string{"rs": "rust"},
+		SparsePatterns: []string{"*.rs", "Cargo.toml", "Cargo.lock"},
+		InitOptions:    rustInitOptions,
+		Env:            rustEnv,
+		LocalEnv:       true,
+		ExtraRoots:     rustExtraRoots,
+	},
 }
 
 // goEnv keeps gopls's caches in scratch. The shared GOCACHE is the
