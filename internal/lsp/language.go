@@ -241,6 +241,19 @@ var languages = []*Language{
 		IDByExt:        map[string]string{"java": "java"},
 		SparsePatterns: []string{"*.java"},
 	},
+	{
+		Name:    "perl",
+		Command: []string{"perlnavigator", "--stdio"},
+		// Symbols come from `perl -c` over the open file, which runs its
+		// BEGIN blocks and the tree's modules it uses: tree code, which is
+		// why a PR review offers no server without the sandbox.
+		IDByExt:        map[string]string{"pl": "perl", "pm": "perl", "t": "perl"},
+		SparsePatterns: []string{"*.pl", "*.pm", "*.t"},
+		ConfigSettings: perlConfigSettings,
+		Env:            nodeEnv,
+		LocalEnv:       true,
+		ExtraRoots:     perlExtraRoots,
+	},
 }
 
 // goEnv keeps gopls's caches in scratch. The shared GOCACHE is the

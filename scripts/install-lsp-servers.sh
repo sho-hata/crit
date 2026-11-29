@@ -6,8 +6,8 @@
 # own; bump them deliberately. typescript stays on 6.x: 7 is the native
 # port and ships no tsserver, which typescript-language-server needs.
 #
-# Requires go, npm, python3 (jdt.ls's launcher) and a JDK 21+ on PATH for
-# jdt.ls. terraform-ls must be a release build (it embeds the provider
+# Requires go, npm, python3 (jdt.ls's launcher), a JDK 21+ on PATH for
+# jdt.ls, and perl for Perl Navigator. terraform-ls must be a release build (it embeds the provider
 # schemas the tests rely on), so it comes from releases.hashicorp.com rather
 # than `go install`.
 #
@@ -22,6 +22,7 @@ TYPESCRIPT_VERSION=6.0.3
 PYRIGHT_VERSION=1.1.414
 TERRAFORM_LS_VERSION=0.39.0
 INTELEPHENSE_VERSION=1.18.5
+PERLNAVIGATOR_VERSION=0.8.20
 DART_VERSION=3.13.5
 JDTLS_VERSION=1.61.0
 JDTLS_TIMESTAMP=202609031315
@@ -40,7 +41,8 @@ npm install -g --no-audit --no-fund \
   "typescript-language-server@${TSLS_VERSION}" \
   "typescript@${TYPESCRIPT_VERSION}" \
   "pyright@${PYRIGHT_VERSION}" \
-  "intelephense@${INTELEPHENSE_VERSION}"
+  "intelephense@${INTELEPHENSE_VERSION}" \
+  "perlnavigator-server@${PERLNAVIGATOR_VERSION}"
 
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$(uname -m)" in
@@ -95,6 +97,8 @@ command -v intelephense
 dart --version
 command -v jdtls
 java -version
+command -v perlnavigator
+perl -v | head -2
 
 if [ -z "${GITHUB_PATH:-}" ]; then
   echo
