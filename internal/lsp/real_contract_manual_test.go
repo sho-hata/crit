@@ -147,6 +147,20 @@ var realCases = map[string]realCase{
 		refsMin:   0,
 		blank:     realPos{1, 0},
 	},
+	"perl": {
+		files: map[string]string{
+			"lib/Greeter.pm": perlGreeterSource,
+			"app.pl":         perlAppSource,
+		},
+		file:      "app.pl",
+		use:       realPos{perlGreetUseLine, perlGreetUseChar},
+		hoverWant: "greet",
+		defFile:   "lib/Greeter.pm",
+		defLine:   perlGreetDefLine,
+		refsAt:    realPos{perlGreetUseLine, perlGreetUseChar},
+		refsMin:   0,
+		blank:     realPos{1, 0},
+	},
 }
 
 // TestRealCasesCoverRegistry is ungated: it fails in the ordinary unit run
