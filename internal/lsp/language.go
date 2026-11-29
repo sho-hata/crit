@@ -241,6 +241,19 @@ var languages = []*Language{
 		IDByExt:        map[string]string{"java": "java"},
 		SparsePatterns: []string{"*.java"},
 	},
+	{
+		Name:    "ruby",
+		Command: []string{"ruby-lsp"},
+		// ruby-lsp requires every ruby_lsp/**/addon.rb in the workspace:
+		// tree code, which is why a PR review offers no server without the
+		// sandbox.
+		IDByExt:        map[string]string{"rb": "ruby", "rake": "ruby", "gemspec": "ruby", "ru": "ruby"},
+		SparsePatterns: []string{"*.rb", "*.rake", "*.gemspec", "*.ru", "Gemfile", "Gemfile.lock", "Rakefile"},
+		InitOptions:    rubyInitOptions,
+		Env:            rubyEnv,
+		LocalEnv:       true,
+		ExtraRoots:     rubyExtraRoots,
+	},
 }
 
 // goEnv keeps gopls's caches in scratch. The shared GOCACHE is the

@@ -147,6 +147,20 @@ var realCases = map[string]realCase{
 		refsMin:   0,
 		blank:     realPos{1, 0},
 	},
+	"ruby": {
+		files: map[string]string{
+			"lib/greeter.rb": rubyGreeterSource,
+			"app.rb":         rubyAppSource,
+		},
+		file:      "app.rb",
+		use:       realPos{rubyGreetUseLine, rubyGreetUseChar},
+		hoverWant: "friendly greeting",
+		defFile:   "lib/greeter.rb",
+		defLine:   rubyGreetDefLine,
+		refsAt:    realPos{rubyGreeterUseLine, rubyGreeterUseChar},
+		refsMin:   2,
+		blank:     realPos{1, 0},
+	},
 }
 
 // TestRealCasesCoverRegistry is ungated: it fails in the ordinary unit run
