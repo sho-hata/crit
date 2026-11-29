@@ -6,8 +6,8 @@
 # own; bump them deliberately. typescript stays on 6.x: 7 is the native
 # port and ships no tsserver, which typescript-language-server needs.
 #
-# Requires go, npm, python3 (jdt.ls's launcher) and a JDK 21+ on PATH for
-# jdt.ls. terraform-ls must be a release build (it embeds the provider
+# Requires go, npm, python3 (jdt.ls's launcher), a JDK 21+ on PATH for
+# jdt.ls, and Ruby 3.0+ for ruby-lsp. terraform-ls must be a release build (it embeds the provider
 # schemas the tests rely on), so it comes from releases.hashicorp.com rather
 # than `go install`.
 #
@@ -26,6 +26,7 @@ DART_VERSION=3.13.5
 JDTLS_VERSION=1.61.0
 JDTLS_TIMESTAMP=202609031315
 JDTLS_SHA256=338e7e73d61836651ba2453919a0d34fa763eb4e7c03342092309bffb8934c64
+RUBY_LSP_VERSION=0.26.11
 
 BIN="${1:-$HOME/.local/lsp/bin}"
 mkdir -p "$BIN"
@@ -80,13 +81,19 @@ mkdir -p "$BIN/jdt-language-server"
 tar -xzf "$tmp/$jdtls_tgz" -C "$BIN/jdt-language-server"
 ln -sf "$BIN/jdt-language-server/bin/jdtls" "$BIN/jdtls"
 
+# ruby-lsp's gems go under BIN too; GEM_HOME must be set wherever crit runs.
+export GEM_HOME="$BIN/gems"
+gem install --no-document "ruby-lsp:${RUBY_LSP_VERSION}"
+
 if [ -n "${GITHUB_PATH:-}" ]; then
+  echo "$GEM_HOME/bin" >>"$GITHUB_PATH"
+  echo "GEM_HOME=$GEM_HOME" >>"$GITHUB_ENV"
   echo "$BIN" >>"$GITHUB_PATH"
   echo "$NPM_CONFIG_PREFIX/bin" >>"$GITHUB_PATH"
   echo "NPM_CONFIG_PREFIX=$NPM_CONFIG_PREFIX" >>"$GITHUB_ENV"
 fi
 
-export PATH="$BIN:$NPM_CONFIG_PREFIX/bin:$PATH"
+export PATH="$BIN:$NPM_CONFIG_PREFIX/bin:$GEM_HOME/bin:$PATH"
 gopls version
 typescript-language-server --version
 command -v pyright-langserver
@@ -95,9 +102,12 @@ command -v intelephense
 dart --version
 command -v jdtls
 java -version
+command -v ruby-lsp
+ruby --version
 
 if [ -z "${GITHUB_PATH:-}" ]; then
   echo
-  echo "export PATH=\"$BIN:$NPM_CONFIG_PREFIX/bin:\$PATH\""
+  echo "export PATH=\"$BIN:$NPM_CONFIG_PREFIX/bin:$GEM_HOME/bin:\$PATH\""
   echo "export NPM_CONFIG_PREFIX=\"$NPM_CONFIG_PREFIX\""
+  echo "export GEM_HOME=\"$GEM_HOME\""
 fi
