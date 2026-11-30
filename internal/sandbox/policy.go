@@ -95,7 +95,7 @@ func secrets(home string, getenv func(string) string) []string {
 		".claude", ".claude.json", ".codex", ".zsh_history", ".bash_history",
 		".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".profile",
 		".yarnrc", ".yarnrc.yml",
-		".crit", ".crit.config.json",
+		".crit", ".crit.config.json", ".config/crit", ".local/state/crit",
 		"Library/Keychains", "Library/Application Support/pip",
 	}
 	out := make([]string, 0, len(rel))
@@ -126,8 +126,9 @@ var moved = []struct {
 	env string
 	rel []string
 }{
-	{"XDG_CONFIG_HOME", []string{"gh", "gcloud", "git", "composer/auth.json", "pip", "op", "hub"}},
+	{"XDG_CONFIG_HOME", []string{"gh", "gcloud", "git", "composer/auth.json", "pip", "op", "hub", "crit"}},
 	{"XDG_DATA_HOME", []string{"keyrings"}},
+	{"XDG_STATE_HOME", []string{"crit"}},
 	{"ZDOTDIR", []string{".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zsh_history"}},
 	{"CARGO_HOME", []string{"credentials", "credentials.toml"}},
 	{"COMPOSER_HOME", []string{"auth.json"}},

@@ -40,12 +40,12 @@ All custom JS uses the IIFE + dual-export pattern:
 | `crit-renderer.js` | `window.crit.renderer` | ContentRenderer registry (register/deregister/current) |
 | `crit-sse.js` | `window.crit.sse` | SSE client factory (createSSE) |
 | `crit-draft.js` | `window.crit.draft` | Autosave drafts to localStorage |
-| `crit-comment-templates.js` | `window.crit.commentTemplates` | Template bar + saved-snippet CRUD |
+| `crit-comment-templates.js` | `window.crit.commentTemplates` | Comment templates: CRUD and metadata (title, emoji, shortcut, toolbar display, pin), storage injected by `configure()`, template bar, Comment templates tab list with its in-place editor; vendored by crit-web |
 | `crit-comment-form.js` | `window.crit.commentForm` | Shared comment form creation |
 | `crit-comment-card.js` | `window.crit.commentCard` | Comment card rendering + reply threading |
 | `crit-comment-card-helpers.js` | `window.crit.commentCardHelpers` | Author colors, timestamps, markdown rendering |
 | `crit-settings-overlay.js` | `window.crit.settingsOverlay` | Settings dialog lifecycle |
-| `crit-settings-panes.js` | `window.crit.settingsPanes` | Settings tab content |
+| `crit-settings-panes.js` | `window.crit.settingsPanes` | Settings tab content, Comment templates tab, template shortcuts in Shortcuts |
 
 ## Code-Review Modules (used only by code-review mode)
 
@@ -55,7 +55,6 @@ All custom JS uses the IIFE + dual-export pattern:
 | `crit-line-blocks.js` | `window.crit.lineBlocks` | buildLineBlocks (markdown → commentable line blocks) |
 | `crit-renderers.js` | `window.crit.renderers` | Pluggable renderer registry (fence + file renderers, render targets, anchorFor clicks). See `docs/renderers.md` |
 | `crit-diagram-overlay.js` | `window.crit.diagramOverlay` | Fullscreen pan/zoom view for rendered SVG output |
-| `crit-find.js` | `window.crit.find` | Find bar for the review list (Cmd/Ctrl+F): searches the file model, highlights matches in Pierre's shadow roots |
 | `crit-renderer-mermaid.js` | (registers `mermaid` twice) | Built-in Mermaid renderer: a fence registration for ```` ```mermaid ````, a file registration for `*.mermaid` / `*.mmd` |
 | `crit-renderer-excalidraw.js` | (registers `excalidraw` twice) | Built-in Excalidraw renderer: draws scenes with rough.js, freedraw with perfect-freehand / laser-pointer (`freehand.min.js`), text in Excalidraw's fonts (`web/fonts/excalidraw`), sticky notes and current arrowheads, dark theme per color; also `window.crit.excalidraw.renderScene` for the preview canvas; a fence registration for ```` ```excalidraw ````, a file registration for `*.excalidraw` / `*.excalidraw.json` (click an element to comment on its JSON lines) |
 | `crit-excalidraw-canvas.js` | (preview iframe page) | Canvas page for a lone Excalidraw scene in preview mode (`excalidraw-canvas.html`): Excalidraw-style infinite canvas (pan/zoom, grid, hand tool, islands), per-element anchors for the agent |
@@ -65,6 +64,7 @@ All custom JS uses the IIFE + dual-export pattern:
 | `crit-pierre-adapter.js` | `window.crit.pierreAdapter` | Pure mapping: Crit hunks/comments/forms → Pierre diffs, annotations, themes |
 | `crit-pierre-view.js` | `window.crit.pierreView` | The review list on Pierre CodeView (items, lazy hydration, annotation cache, jumps) |
 | `crit-view.js` | `window.crit.view` | `/view` file viewer page: one file item on `pierreView`, `crit-lsp.js` wired with in-viewer jumps (`canJump: in_repo`, pushState) |
+| `crit-selection-toolbar.js` | `window.crit.selectionToolbar` | Toolbar on a mouse selection: pinned template buttons and Comment (trigger, placement and Comment button style per Settings > Selection toolbar, dismissal); vendored by crit-web |
 
 ## ContentRenderer Interface
 

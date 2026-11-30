@@ -90,8 +90,9 @@ func fetchSessionFocus(client *http.Client, host string, port int) *Focus {
 	return info.Focus
 }
 
-// ResolvePullScope picks the (HeadSHA, DiffScope) pair stamped on imported
-// GitHub PR comments.
+// ResolvePullScope reconstructs the active PR layer for imported GitHub PR
+// comments. PRNumber preserves the pr:N focus key; BaseSHA + HeadSHA preserve
+// range identity as a fallback.
 func ResolvePullScope(cj *CritJSON) InheritedScope {
 	return PullScopeFor(ProbeDaemonFocus(), cj)
 }
@@ -100,7 +101,7 @@ func ResolvePullScope(cj *CritJSON) InheritedScope {
 // callers that must not make the HTTP call while holding the review lock.
 func PullScopeFor(focus *Focus, cj *CritJSON) InheritedScope {
 	if focus != nil && focus.Kind == FocusRange {
-		return InheritedScope{HeadSHA: focus.HeadSHA, DiffScope: "layer"}
+		return ScopeFromFocus(*focus, "layer")
 	}
 	if cj != nil && cj.ActiveDiffScope != "" {
 		return InheritedScope{DiffScope: "layer"}

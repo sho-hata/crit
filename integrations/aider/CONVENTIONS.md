@@ -128,7 +128,8 @@ Scope inference: `reply_to` → reply; no `file`/`line` → review; `path` only 
 crit pull [pr-number]                                    # Fetch PR comments
 crit push [--dry-run] [--event <type>] [-m <msg>] [pr]   # Post review as PR review
 crit push --viewed [pr]                                  # Also tick files marked viewed on the GitHub PR
+crit push --commit <sha> [pr]                            # Pin the review to the reviewed commit; in CI pass the PR/MR head SHA, not the merge commit
 crit pull --viewed [pr]                                  # Also fetch files ticked viewed on the GitHub PR
 ```
 
-Requires `gh` CLI. `--event`: `comment` (default), `approve`, `request-changes`.
+Requires `gh` CLI. `--event`: `comment` (default), `approve`, `request-changes`. With `--commit`, GitHub records the review (approval included) on the pinned commit.

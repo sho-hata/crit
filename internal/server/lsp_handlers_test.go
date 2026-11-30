@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sho-hata/crit/internal/config"
+	"github.com/sho-hata/crit/internal/daemon"
 	"github.com/sho-hata/crit/internal/lsp"
 	"github.com/sho-hata/crit/internal/sandbox"
 	"github.com/sho-hata/crit/internal/session"
@@ -1133,7 +1134,11 @@ func TestLSPScratchDirLeavesTheRepo(t *testing.T) {
 	}
 
 	inside := filepath.Join(repo, ".crit-data", "reviews", "k2")
-	want = filepath.Join(home, ".crit", "reviews", "k2", "lsp-scratch")
+	reviews, err := daemon.ReviewsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = filepath.Join(reviews, "k2", "lsp-scratch")
 	if got, ok := lspScratchDir(inside, repo); !ok || got != want {
 		t.Errorf("review folder inside the repo: scratch = %s (%v), want %s", got, ok, want)
 	}

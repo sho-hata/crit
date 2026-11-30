@@ -13,6 +13,9 @@ type (
 )
 
 // InheritedScope is focus metadata stamped on comments authored via CLI tools.
+// It must carry every Focus field focusKeyFor reads, or CLI comments get a
+// different focus key than the daemon and the page hides them. Build it with
+// ScopeFromFocus.
 type InheritedScope struct {
 	HeadSHA   string
 	BaseSHA   string

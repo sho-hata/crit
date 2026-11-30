@@ -582,6 +582,9 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		resp["close_on_approve_after_ms"] = ms
 	}
 
+	// Where the global config lives (XDG or legacy), for settings-panel hints.
+	resp["global_config_path"] = config.GlobalConfigDisplayPath()
+
 	// The user's own stylesheet, for the settings panel's Custom CSS card.
 	if path := config.CustomCSSPath(); path != "" {
 		resp["custom_css_path"] = path
@@ -791,6 +794,12 @@ func (s *Server) serveAssets(frontendFS embed.FS) http.Handler {
 		case "/themes.html":
 			themes(w, r)
 		default:
+			// The Excalidraw canvas in the sandboxed preview frame has an
+			// opaque origin, and FontFace loads are CORS requests. The fonts
+			// are public files from the binary, like the agent scripts.
+			if strings.HasPrefix(r.URL.Path, "/fonts/") {
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+			}
 			files.ServeHTTP(w, r)
 		}
 	})
@@ -2370,6 +2379,12 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Repo files are untrusted and share the daemon's origin. The review page
+	// loads them only as <img>, which this policy does not affect; an HTML or
+	// SVG file opened here directly (a link, or a sandboxed preview navigating
+	// its tab) renders without script and on an opaque origin.
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeFile(w, r, cleanPath)
 }
 

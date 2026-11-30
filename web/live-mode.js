@@ -285,14 +285,9 @@
         '</div>' +
         '<div class="crit-live-iframe-pane-inner">' +
         '<div class="crit-live-iframe-frame" id="critLiveFrame">' +
-        // Live mode: no `sandbox` attribute by design — see spec security
-        // section. Preview mode: the previewed file is untrusted content on
-        // the Crit origin, so sandbox the frame (no allow-same-origin) on top
-        // of the CSP sandbox /preview-content sends; that also covers any
-        // document the preview navigates the frame to.
-        '<iframe id="critLiveIframe" title="Live target" referrerpolicy="no-referrer"' +
-        (state.isPreview ? ' sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"' : '') +
-        '></iframe>' +
+        // Live mode: no `sandbox` attribute by design — the proxy port keeps
+        // the app off the API origin. Preview mode adds one after buildShell().
+        '<iframe id="critLiveIframe" title="Live target" referrerpolicy="no-referrer"></iframe>' +
         '<div class="crit-live-iframe-resizer" id="critLiveResizer" role="separator" aria-orientation="vertical" aria-label="Resize live viewport" tabindex="0"></div>' +
         '</div>' +
         '</div>';
@@ -392,6 +387,12 @@
     state.proxyOrigin = origins.expect;
     state.agentTargetOrigin = origins.target;
     buildShell();
+    // Pairs with the CSP header on /preview-content. The attribute also
+    // covers whatever the frame navigates to (a same-origin URL without the
+    // header, such as /files/), which the header alone cannot.
+    if (state.isPreview && els && els.iframe) {
+      els.iframe.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-modals allow-downloads');
+    }
     state.promptChecks = shared.setupPromptChecks({}, function (cfg) {
       shared.applyProjectPromptTrustUI(cfg, document.getElementById('finishBtn'));
     });
@@ -2542,8 +2543,13 @@
           return;
         }
       } catch (_) { /* fall through to src reset */ }
+      // Preview frames are sandboxed (opaque origin), so reload() above
+      // always throws there. iframe.src is the first page crit loaded, not
+      // where the reviewer is; reload the route the agent last reported.
       try {
-        var url = els.iframe.src || proxyURL(state.currentRoute || '/');
+        var url = state.isPreview
+          ? proxyURL(state.currentRoute || '/')
+          : (els.iframe.src || proxyURL(state.currentRoute || '/'));
         var sep = url.indexOf('?') >= 0 ? '&' : '?';
         loadIframe(url + sep + '_critRoundReload=' + Date.now());
       } catch (_) { /* noop */ }

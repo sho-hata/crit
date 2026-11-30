@@ -98,7 +98,8 @@ Supported values are `default`, `manual`, `acceptEdits`, `plan`, `auto`,
 ```
 
 `destination: "session"` keeps the change in memory for the current Claude Code
-session only. The setting is global-only (`~/.crit.config.json`); a repository's
+session only. The setting is global-only (the global config file, `~/.config/crit/config.json`,
+or `~/.crit.config.json` on existing installs); a repository's
 `.crit.config.json` cannot change your permission policy. Unset preserves the
 default hook behavior, and invalid values are ignored with a warning.
 
@@ -213,7 +214,7 @@ All integrations follow the same pattern:
 Each integration also teaches the agent about:
 - **`crit comment`** - leave inline review comments programmatically without opening the browser
 - **review file format** - how to read comments, resolve them with threaded replies
-- **`crit pull/push`** - sync reviews with GitHub PRs (push supports `--event approve|request-changes|comment`)
+- **`crit pull/push`** - sync reviews with GitHub PRs (push supports `--event approve|request-changes|comment`, and `--commit <sha>` to pin the review to the commit that was reviewed)
 
 ## Next steps
 
