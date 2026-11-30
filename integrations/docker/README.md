@@ -64,7 +64,7 @@ Open `http://localhost:8080` for agent-a, `http://localhost:8081` for agent-b.
 ## What crit needs at runtime
 
 - The mounted repo (read/write — crit writes review files)
-- `~/.crit/reviews/<key>.json` — review storage. Persists inside the container; mount a volume at `/root/.crit` if you want reviews to survive `docker rm`.
+- Review storage, in crit's state folder (`/root/.local/state/crit/` in a fresh container). It persists inside the container. To keep reviews after `docker rm`, mount a volume at `/root/.crit`: crit keeps its legacy `~/.crit` layout when that folder exists. A volume at `/root/.local/state/crit` works too. See [Where Crit keeps its files](../../README.md#where-crit-keeps-its-files).
 - Network: nothing, unless you use `crit pull`/`crit push` (which uses the `gh` CLI for GitHub PR sync — install it separately if needed).
 
 No daemon, no database, no background services. The `crit` binary is ~20 MB static Go, and reviews are plain JSON files.
@@ -74,4 +74,4 @@ No daemon, no database, no background services. The `crit` binary is ~20 MB stat
 - **Pin a crit version:** change `go install github.com/sho-hata/crit/cmd/crit@latest` to `@v0.10.1` (or whichever release tag).
 - **Different agent:** swap the `npm install -g @anthropic-ai/claude-code` line for whatever your tool uses (e.g. `pnpm add -g opencode`, or `pip install` something).
 - **Persist auth:** mount `~/.claude` (or the agent's config dir) as a volume so login state survives container restarts.
-- **Different ports:** override `BRIDGE_PORT` and/or `CRIT_PORT` via `-e`. The entrypoint shifts `CRIT_PORT` by +1 if you accidentally set them equal.
+- **Different ports:** override `BRIDGE_PORT` and/or `CRIT_PORT` via `-e`. The entrypoint shifts `CRIT_PORT` by +1 if you accidentally set them equal. In this image `CRIT_PORT` must be a single port, not a range: the entrypoint points socat at it.

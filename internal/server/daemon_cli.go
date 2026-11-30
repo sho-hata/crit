@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"strconv"
 
 	"github.com/sho-hata/crit/internal/clicmd"
 	"github.com/sho-hata/crit/internal/config"
@@ -24,7 +23,7 @@ var PrintVersionFn func()
 
 // DaemonCLIConfig holds resolved daemon configuration from CLI flags, env, and config files.
 type DaemonCLIConfig struct {
-	Port                        int
+	Port                        config.PortRange
 	Host                        string
 	PublicURL                   string
 	AllowUnauthenticatedNetwork bool
@@ -56,7 +55,7 @@ type DaemonCLIConfig struct {
 }
 
 type daemonFlagSet struct {
-	port                        int
+	port                        config.PortRange
 	host                        string
 	publicURL                   string
 	allowUnauthenticatedNetwork bool
@@ -82,15 +81,16 @@ type daemonFlagSet struct {
 
 func parseDaemonFlags(args []string) daemonFlagSet {
 	fs := flag.NewFlagSet("crit", flag.ExitOnError)
-	port := fs.Int("port", 0, "Port to listen on (default: random available port)")
-	fs.IntVar(port, "p", 0, "Port to listen on (shorthand)")
+	var port config.PortRange
+	fs.Var(&port, "port", "Port or port range (first-last) to listen on (default: random available port)")
+	fs.Var(&port, "p", "Port or port range to listen on (shorthand)")
 	host := fs.String("host", "", "Host to listen on (default: 127.0.0.1)")
 	publicURL := fs.String("public-url", "", "Advertised base URL for browser/stderr (overrides CRIT_PUBLIC_URL; e.g. https://machine.ts.net for tailscale serve)")
 	allowUnauthNet := fs.Bool(config.AllowUnauthenticatedNetworkFlag, false, "Allow non-loopback listen or public_url without authentication (trusted network only)")
 	noOpen := fs.Bool("no-open", false, "Don't auto-open browser")
 	showVersion := fs.Bool("version", false, "Print version and exit")
 	fs.BoolVar(showVersion, "v", false, "Print version and exit (shorthand)")
-	outputDir := fs.String("output", "", "Crit data root for reviews (default: ~/.crit); reviews live in <root>/reviews/<key>/")
+	outputDir := fs.String("output", "", "Crit data root for reviews (default: the crit state dir, ~/.local/state/crit or ~/.crit); reviews live in <root>/reviews/<key>/")
 	fs.StringVar(outputDir, "o", "", "Crit data root for reviews (shorthand)")
 	quiet := fs.Bool("quiet", false, "On success, suppress connect/start status, tips, and session summary")
 	fs.BoolVar(quiet, "q", false, "On success, suppress connect/start status, tips, and session summary (shorthand)")
@@ -126,7 +126,7 @@ func parseDaemonFlags(args []string) daemonFlagSet {
 	fs.Parse(args)
 
 	return daemonFlagSet{
-		port:                        *port,
+		port:                        port,
 		host:                        *host,
 		publicURL:                   *publicURL,
 		allowUnauthenticatedNetwork: *allowUnauthNet,
@@ -330,17 +330,4 @@ func FocusKeyArgs(sc *DaemonCLIConfig) []string {
 		return []string{fmt.Sprintf("pr:%d", sc.Focus.PRNumber)}
 	}
 	return []string{fmt.Sprintf("range:%s..%s", sc.Focus.BaseSHA, sc.Focus.HeadSHA)}
-}
-
-// ResolvePortFromEnv mirrors config.ResolvePort for tests that assemble DaemonCLIConfig manually.
-func ResolvePortFromEnv(flagPort, cfgPort int) int {
-	if flagPort != 0 {
-		return flagPort
-	}
-	if envPort := os.Getenv("CRIT_PORT"); envPort != "" {
-		if p, err := strconv.Atoi(envPort); err == nil {
-			return p
-		}
-	}
-	return cfgPort
 }

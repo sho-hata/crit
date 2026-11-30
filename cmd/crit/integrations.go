@@ -726,4 +726,7 @@ func runCheck() {
 		}
 		printMissingHints(missing)
 	}
+
+	fmt.Fprintln(os.Stderr)
+	printUserDirs(os.Stderr, home)
 }

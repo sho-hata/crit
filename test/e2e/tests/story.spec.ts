@@ -6,6 +6,7 @@ import * as path from 'path';
 import {
   clearAllComments, loadPage, fileHeader, goSection, addComment, diffLine, diffLineNumber, hoverLine, revealFile,
   submitFileLevelComment, expectPaintedQuote, selectInLineAndPressC, readFixtureState, roundComplete, addFileComment,
+  recordClassAdditions, expectClassAddedTo, quotePoint, quoteFlash,
 } from './helpers';
 
 // Story mode fixtures live on top of the shared git-mode fixture repo (server.go,
@@ -249,6 +250,30 @@ test.describe('Story mode', () => {
     await expectPaintedQuote(page);
   });
 
+  test('in a story chapter, the quote goes to its comment and the label goes back to the quote', async ({ page, request }) => {
+    await postStory(request, MERGED_HUNK_STORY);
+    await loadPage(page);
+    await tocItem(page, 'ch1').click();
+    const group = storyView(page, 'ch1').locator('.crit-story-file-group[data-story-file="server.go"]');
+    const selected = (await selectInLineAndPressC(page, group, 24)).trim();
+    const textarea = group.locator('.comment-form textarea');
+    await textarea.fill('Story quote link');
+    await textarea.press('Control+Enter');
+    const card = group.locator('.comment-card', { hasText: 'Story quote link' });
+    await expect(card).toBeVisible();
+    const id = (await card.getAttribute('data-comment-id'))!;
+    await expectPaintedQuote(page);
+    await recordClassAdditions(page, 'comment-ref-flash');
+
+    const point = await quotePoint(page, selected);
+    await expectClassAddedTo(page, 'comment-ref-flash', () => page.mouse.click(point.x, point.y), id);
+
+    const label = card.locator('.comment-line-ref');
+    await expect(label).toHaveAttribute('role', 'link');
+    await label.click();
+    await expect.poll(() => quoteFlash(page)).toEqual([selected]);
+  });
+
   test('a review with no story renders the flat layout', async ({ page, request }) => {
     await loadPage(page);
     await expect(page.locator('body')).not.toHaveClass(/crit-story-active/);
@@ -411,6 +436,20 @@ test.describe('Story mode', () => {
     const ch2Card = storyPane(page).locator(`.comment-card[data-comment-id="${comment.id}"]`);
     await expect(ch2Card).toBeVisible();
     await expect(ch2Card).toContainText('Story E2E: dashboard logging comment');
+  });
+
+  test('opening a comment link opens the chapter that holds the comment', async ({ page, request }) => {
+    await postStory(request);
+    // ch2 owns routes.go's old_start=48 hunk (new-side lines 52-58).
+    const comment = await addComment(request, 'routes.go', 55, 'Story E2E: linked comment');
+    await loadPage(page);
+    // A fresh load at /#<id>, not a hash change on the open page.
+    await page.goto('about:blank');
+    await page.goto('/#' + comment.id);
+
+    await expect(page).toHaveURL(/#story\/ch2$/);
+    const card = storyPane(page).locator(`.comment-card[data-comment-id="${comment.id}"]`);
+    await expect(card).toBeInViewport();
   });
 
   test('clicking a comment on a viewed (collapsed) file group expands it', async ({ page, request }) => {

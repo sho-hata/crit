@@ -149,6 +149,19 @@ func visibleInFocusKey(c Comment, key string, f Focus) bool {
 	return c.DiffScope == ""
 }
 
+// ScopeFromFocus returns the scope for comments written against f from
+// outside the daemon (crit comment, pull, push, hosted merge), stamped with
+// diffScope. It copies every field focusKeyFor reads, so the comments get
+// the same focus key as the daemon's view of f.
+func ScopeFromFocus(f Focus, diffScope string) InheritedScope {
+	return InheritedScope{
+		HeadSHA:   f.HeadSHA,
+		BaseSHA:   f.BaseSHA,
+		PRNumber:  f.PRNumber,
+		DiffScope: diffScope,
+	}
+}
+
 // AsFocus returns a synthetic Focus that produces the same stamping as this scope.
 func (s InheritedScope) AsFocus() Focus {
 	if s.DiffScope == "" {
@@ -981,7 +994,7 @@ type scopedSessionSnapshot struct {
 	// the diff (the same rows GetSessionInfo shows).
 	commentedFiles []SessionFileInfo
 	// removedFiles is the part of commentedFiles that has left the review
-	// (the file is in no diff), so scope "branch" keeps them as rows too.
+	// (the file is in no diff), so the working-tree scopes keep them as rows too.
 	removedFiles []SessionFileInfo
 }
 
@@ -1173,8 +1186,9 @@ func countHunkStats(hunks []vcs.DiffHunk) (additions, deletions int) {
 // range focus, delegates to GetSessionInfo (the round snapshot).
 // All other scopes (including "all") run fresh git queries to pick up work
 // done after the round started. "all" also keeps commented files that left the
-// diff as orphaned rows, as GetSessionInfo does; "branch" keeps those that
-// left the review entirely.
+// diff as orphaned rows, as GetSessionInfo does. The other working-tree scopes
+// (branch, staged, unstaged) keep only those that left the review entirely:
+// such a file is in no diff, so no scope would otherwise show its comments.
 // When commit is non-empty, files and diffs are scoped to that single commit.
 func (s *Session) GetSessionInfoScoped(scope, commit string) SessionInfo {
 	if commit == "" && (scope == "" || s.Mode == "files" || s.Mode == "plan") {
@@ -1222,8 +1236,8 @@ func (s *Session) GetSessionInfoScoped(scope, commit string) SessionInfo {
 	info.Files = snap.scopedFileInfos(changes, scope, commit)
 	if liveAll {
 		info.Files = appendOrphanedCommentedFiles(info.Files, snap.commentedFiles)
-	} else if scope == "branch" && commit == "" {
-		// A file that left the branch is in no diff, so without its row
+	} else if commit == "" {
+		// A file that left the review is in no diff, so without its row
 		// its comments could not be seen or resolved here.
 		info.Files = appendOrphanedCommentedFiles(info.Files, snap.removedFiles)
 	}

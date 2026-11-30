@@ -7,6 +7,7 @@ import (
 	"html"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,11 +76,11 @@ func isJavaScriptPath(path string) bool {
 
 // handlePreviewContent serves the previewed HTML file and its sibling assets.
 func (s *Server) handlePreviewContent(w http.ResponseWriter, r *http.Request) {
+	setUntrustedContentHeaders(w, previewContentCSP)
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	setUntrustedContentHeaders(w, previewContentCSP)
 	sess := s.session.Load()
 	if sess == nil {
 		http.Error(w, "not ready", http.StatusServiceUnavailable)
@@ -95,15 +96,20 @@ func (s *Server) handlePreviewContent(w http.ResponseWriter, r *http.Request) {
 
 	if reqPath == "" || reqPath == "/" {
 		if session.IsExcalidrawScene(sess.Origin) {
-			s.servePreviewExcalidraw(w, sess.Origin)
+			s.servePreviewExcalidraw(w, r, sess.Origin)
 			return
 		}
 		s.servePreviewHTML(w, sess.Origin)
 		return
 	}
 
-	// Resolve symlinks before the containment check: a lexical prefix check
-	// would let a symlink in the preview directory serve files outside it.
+	// Hidden files and folders (.env, .git/) are never served, and symlinks
+	// resolve before the containment check: a lexical prefix check would let
+	// a symlink in the preview directory serve files outside it.
+	if hasHiddenSegment(filepath.Clean("/" + reqPath)) {
+		http.NotFound(w, r)
+		return
+	}
 	resolved, err := pathsafe.ResolveUnder(filepath.Join(baseDir, filepath.Clean(reqPath)), baseDir)
 	if err != nil {
 		if errors.Is(err, pathsafe.ErrNotFound) {
@@ -111,6 +117,15 @@ func (s *Server) handlePreviewContent(w http.ResponseWriter, r *http.Request) {
 		} else {
 			http.Error(w, "forbidden", http.StatusForbidden)
 		}
+		return
+	}
+	// Check again after links resolve: a link such as cfg -> .git, or a
+	// Windows 8.3 short name (GIT~1), reaches a hidden file under a plain name.
+	if realBase, err := filepath.EvalSymlinks(baseDir); err != nil {
+		http.NotFound(w, r)
+		return
+	} else if rel, err := filepath.Rel(realBase, resolved); err != nil || hasHiddenSegment(rel) {
+		http.NotFound(w, r)
 		return
 	}
 
@@ -133,6 +148,16 @@ func (s *Server) handlePreviewContent(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, resolved)
 }
 
+// hasHiddenSegment reports whether any segment of p starts with a dot.
+func hasHiddenSegment(p string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(p), "/") {
+		if strings.HasPrefix(part, ".") && part != "." && part != ".." {
+			return true
+		}
+	}
+	return false
+}
+
 func isPreviewHTMLPath(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	return ext == ".html" || ext == ".htm"
@@ -151,7 +176,7 @@ func (s *Server) servePreviewHTML(w http.ResponseWriter, filePath string) {
 // embedded excalidraw-canvas.html with the scene inlined, which
 // crit-renderer-excalidraw.js draws element by element, so the agent's hover
 // box and pins work on the drawing like on any previewed page.
-func (s *Server) servePreviewExcalidraw(w http.ResponseWriter, filePath string) {
+func (s *Server) servePreviewExcalidraw(w http.ResponseWriter, r *http.Request, filePath string) {
 	scene, err := os.ReadFile(filePath)
 	if err != nil {
 		http.Error(w, "failed to read preview file", http.StatusInternalServerError)
@@ -168,9 +193,34 @@ func (s *Server) servePreviewExcalidraw(w http.ResponseWriter, filePath string) 
 	sceneJSON, _ := json.Marshal(string(scene))
 	body := strings.NewReplacer(
 		"{{TITLE}}", html.EscapeString(filepath.Base(filePath)),
+		"{{THEME}}", reviewThemeFromCookie(r),
 		"{{SCENE}}", string(sceneJSON),
 	).Replace(string(page))
 	writePreviewPage(w, []byte(body))
+}
+
+// reviewThemeFromCookie returns "light" or "dark" when the reviewer picked
+// one in the crit-settings cookie, else "" (follow the system). The sandboxed
+// canvas cannot read the cookie itself, but the browser still sends it.
+func reviewThemeFromCookie(r *http.Request) string {
+	c, err := r.Cookie("crit-settings")
+	if err != nil {
+		return ""
+	}
+	raw, err := url.QueryUnescape(c.Value)
+	if err != nil {
+		return ""
+	}
+	var settings struct {
+		Theme string `json:"theme"`
+	}
+	if json.Unmarshal([]byte(raw), &settings) != nil {
+		return ""
+	}
+	if settings.Theme == "light" || settings.Theme == "dark" {
+		return settings.Theme
+	}
+	return ""
 }
 
 // writePreviewPage writes a preview page with the agent scripts injected.

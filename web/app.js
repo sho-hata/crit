@@ -139,19 +139,243 @@
     }, { once: true });
   }
 
+  // Links between comments and text: a comment reference chip goes to its
+  // comment, a quoted comment's line label goes to its quote (goToQuote).
+  const COMMENT_LINK = '.comment-ref, .comment-line-ref[role="link"]';
+  function followCommentLink(link) {
+    if (link.dataset.refId) scrollToCommentRef(link.dataset.refId);
+    else goToQuote(link.closest('.comment-card').dataset.commentId);
+  }
+
   document.addEventListener('click', function(e) {
-    const ref = e.target.closest && e.target.closest('.comment-ref');
-    if (!ref) return;
-    e.preventDefault();
-    scrollToCommentRef(ref.dataset.refId);
+    const link = e.target.closest && e.target.closest(COMMENT_LINK);
+    if (link) {
+      e.preventDefault();
+      followCommentLink(link);
+      return;
+    }
+    // A quote highlight goes to its comment. Deferred so a double or triple
+    // click that selects text inside the highlight doesn't jump. A link in
+    // the highlight keeps its own click, and the innermost highlight wins, so
+    // a draft's highlight inside a saved one doesn't jump away from the form.
+    if (e.defaultPrevented || e.detail !== 1 || !e.target.closest) return;
+    if (e.target.closest('a[href]')) return;
+    const mark = e.target.closest('mark.quote-highlight');
+    const quoteId = mark ? (!mark.dataset.commentId.startsWith('draft-') && mark.dataset.commentId) : pierreQuoteAt(e);
+    if (quoteId) {
+      setTimeout(function() {
+        if (window.getSelection().isCollapsed) scrollToCommentRef(quoteId);
+      }, 300);
+    }
   });
+
+  // Code view and story view paint quotes inside Pierre's shadow roots as
+  // ranges, not elements: find the saved comment whose quote is under the
+  // pointer from the ranges' boxes. An open form's quote has no comment.
+  function pierreQuoteAt(e) {
+    const host = pierreHostOf(e);
+    return host ? pierreDecorations.quoteAt(host, e.clientX, e.clientY) : null;
+  }
+  // The Pierre host an event happened in, or null. Call it while the event
+  // is dispatching: composedPath() is empty afterwards.
+  function pierreHostOf(e) {
+    const inner = e.composedPath ? e.composedPath()[0] : null;
+    if (!inner || inner.nodeType !== 1 || inner.closest('a[href], button')) return null;
+    const root = inner.getRootNode();
+    return (root && root.host) || null;
+  }
+
+  // A highlight pseudo can't set a cursor, so the host under the pointer
+  // gets data-crit-quote-hover while a saved quote is under it (unsafeCSS).
+  // The ranges are checked at most once a frame, for the latest move.
+  let quoteHoverHost = null;
+  let quoteHoverMove = null;
+  document.addEventListener('pointermove', function(e) {
+    if (e.pointerType === 'touch') return;
+    if (!quoteHoverMove) {
+      requestAnimationFrame(function() {
+        const move = quoteHoverMove;
+        quoteHoverMove = null;
+        const host = move.host && pierreDecorations.quoteAt(move.host, move.x, move.y) ? move.host : null;
+        if (host === quoteHoverHost) return;
+        if (quoteHoverHost) quoteHoverHost.removeAttribute('data-crit-quote-hover');
+        if (host) host.setAttribute('data-crit-quote-hover', '');
+        quoteHoverHost = host;
+      });
+    }
+    quoteHoverMove = { host: pierreHostOf(e), x: e.clientX, y: e.clientY };
+  }, { passive: true });
 
   document.addEventListener('keydown', function(e) {
     if (e.key !== 'Enter' && e.key !== ' ') return;
-    const ref = e.target.closest && e.target.closest('.comment-ref');
-    if (!ref) return;
+    const link = e.target.closest && e.target.closest(COMMENT_LINK);
+    if (!link) return;
     e.preventDefault();
-    scrollToCommentRef(ref.dataset.refId);
+    followCommentLink(link);
+  });
+
+  // Scroll to and flash a comment's quote. In a rendered document the quote
+  // is a highlight element (a diagram label's is an SVG <tspan>, so match any
+  // element). In code view and story view it is a range in Pierre's shadow
+  // DOM (goToPierreQuote).
+  function goToQuote(commentId) {
+    const marks = document.querySelectorAll('#filesContainer .quote-highlight[data-comment-id="' + CSS.escape(commentId) + '"]');
+    if (marks.length === 0) { goToPierreQuote(commentId); return; }
+    // Same alignment as scrollToCommentRef: a smooth scroll is cut short when
+    // files mount on the way, and a newer jump supersedes this one.
+    const seq = ++pierreJumpSeq;
+    marks.forEach(function(m) { restartFlash(m, 'comment-ref-flash'); });
+    scrollPierreElementIntoView(marks[0], function() { return seq === pierreJumpSeq; });
+  }
+
+  function goToPierreQuote(commentId) {
+    const quoteStart = function() {
+      const range = pierreDecorations.quoteRange(commentId);
+      if (!range) return null;
+      const node = range.startContainer;
+      return node.nodeType === 1 ? node : node.parentElement;
+    };
+    const show = function(el) {
+      if (storyActive()) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      else {
+        const seq = ++pierreJumpSeq;
+        scrollPierreElementIntoView(el, function() { return seq === pierreJumpSeq; });
+      }
+      pierreDecorations.flashQuote(commentId);
+    };
+    const el = quoteStart();
+    if (el) { show(el); return; }
+    // The card is under the quote's last line, so the quote is nearly always
+    // mounted. A long range in the review list can start above what Pierre
+    // has drawn: scroll its first line in, then wait for the range.
+    if (storyActive() || !pierreView) return;
+    const owner = files.find(function(f) { return (f.comments || []).some(function(c) { return c.id === commentId; }); });
+    const comment = owner && owner.comments.find(function(c) { return c.id === commentId; });
+    if (!comment) return;
+    pierreView.scrollToLine(owner.path, comment.start_line, comment.side, 'center').then(function() {
+      whenMounted(quoteStart, show);
+    });
+  }
+
+  // A quoted comment's line label links to its quote: in a rendered document,
+  // in code view and in a story chapter. A resolved comment has no quote
+  // drawn, and a drifted one's quote is gone from the file. The comments
+  // panel's copy of the card keeps a plain label (scrollToCommentRef covers
+  // it, and the panel is not where the quote is).
+  function linkLineRefToQuote(card, comment, filePath) {
+    const file = getFileByPath(filePath);
+    if (!comment.quote || comment.resolved || comment.drifted || comment.scope === 'file') return;
+    if (!file) return;
+    const label = card.querySelector('.comment-line-ref');
+    if (!label) return;
+    label.tabIndex = 0;
+    label.setAttribute('role', 'link');
+    label.title = 'Go to the quoted text';
+  }
+
+  // An outdated comment's line is not in the view, so neither is its quote.
+  function unlinkLineRef(card) {
+    const label = card.querySelector('.comment-line-ref[role="link"]');
+    if (!label) return;
+    label.removeAttribute('tabindex');
+    label.removeAttribute('role');
+    label.removeAttribute('title');
+  }
+
+  // ===== Comment Links =====
+  // A comment's link is the page URL with the comment id as the fragment
+  // (#c_1a2b3c, #r_… for a review-level comment, #web-3 for one pulled from
+  // crit-web). The browser never sends the fragment to the server, so the
+  // link keeps whatever host the reviewer used: localhost, tailscale serve,
+  // --public-url.
+  function commentLinkURL(commentId) {
+    return location.href.split('#')[0] + '#' + encodeURIComponent(commentId);
+  }
+
+  // Go to the comment a link names. Returns false when no loaded comment has
+  // that id, so the caller can treat the fragment as a heading instead. The
+  // id is looked up rather than matched by format: comments pulled from
+  // crit-web or a forge carry other id shapes.
+  function goToLinkedComment(id) {
+    const owner = files.find(function(f) {
+      return (f.comments || []).some(function(c) { return c.id === id; });
+    });
+    if (!owner && !reviewComments.some(function(c) { return c.id === id; })) return false;
+    // In story view the card lives in its chapter, so open that chapter first.
+    if (owner && storyActive()) scrollToComment(id, owner.path);
+    else scrollToCommentRef(id);
+    return true;
+  }
+
+  function copyWithTextarea(text) {
+    const previous = document.activeElement;
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    try {
+      ta.select();
+      if (!document.execCommand('copy')) throw new Error('copy failed');
+    } finally {
+      ta.remove();
+      if (previous && previous.focus) previous.focus({ preventScroll: true });
+    }
+  }
+
+  // navigator.clipboard needs a secure context. A plain-http tailnet address
+  // (crit --host 100.x.y.z) is not one, so fall back to execCommand there,
+  // and also when the clipboard API refuses (permission, unfocused page).
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).catch(function() { copyWithTextarea(text); });
+    }
+    return new Promise(function(resolve) {
+      copyWithTextarea(text);
+      resolve();
+    });
+  }
+
+  function setCommentLinkButtonState(btn, copied) {
+    const label = copied ? 'Link copied' : 'Copy link to comment';
+    btn.classList.toggle('comment-link-copied', copied);
+    btn.innerHTML = copied ? ICON_CHECK_SMALL : ICON_LINK;
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+  }
+
+  function createCommentLinkButton(commentId) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'comment-link-btn';
+    setCommentLinkButtonState(btn, false);
+    btn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      // The address bar shows the link too, so it is there to copy by hand
+      // when the clipboard is unavailable.
+      history.replaceState(null, '', '#' + encodeURIComponent(commentId));
+      copyText(commentLinkURL(commentId)).then(function() {
+        setCommentLinkButtonState(btn, true);
+        setTimeout(function() { setCommentLinkButtonState(btn, false); }, 1500);
+      }).catch(function() { return; });
+    });
+    return btn;
+  }
+
+  // A markdown link to a comment inside a comment body ([see](#c_1a2b3c))
+  // jumps in-page. Handled here rather than by hashchange so clicking the
+  // same link twice still scrolls. A comment-ref chip inside the link has
+  // already handled the click.
+  document.addEventListener('click', function(e) {
+    if (e.defaultPrevented) return;
+    const a = e.target.closest && e.target.closest('.comment-body a[href^="#"]');
+    if (!a) return;
+    let id;
+    try { id = decodeURIComponent(a.getAttribute('href').slice(1)); } catch { return; }
+    if (!goToLinkedComment(id)) return;
+    e.preventDefault();
+    history.replaceState(null, '', '#' + encodeURIComponent(id));
   });
 
   // ===== Attachment Image Src Rewrite =====
@@ -513,6 +737,7 @@
   const ICON_FILE = window.crit.icons.ICON_FILE;
   const ICON_COPY_PATH = window.crit.icons.ICON_COPY_PATH;
   const ICON_COPY_PATH_CHECK = window.crit.icons.ICON_COPY_PATH_CHECK;
+  const ICON_LINK = window.crit.icons.ICON_LINK;
 
   function formKey(form) {
     if (form.scope === 'review') return 'review:' + (form.editingId || 'new');
@@ -1029,7 +1254,7 @@
     // state included).
     if (!pierreView) return;
     pierreView.setCollapsed(file, file.viewed ? true : file.collapsed);
-    critFind.filesChanged();
+    pierreFindLoadPending();
   }
 
   // Wraps crit.shared.waitForSession with the app.js-specific UI:
@@ -1099,8 +1324,14 @@
       if (h) document.documentElement.style.setProperty('--header-height', h.getBoundingClientRect().height + 'px');
     }
     updateHeaderHeight();
-    window.addEventListener('resize', updateHeaderHeight);
-    window.addEventListener('resize', markDiffResizing);
+    // The header can grow after load (branch info, story toggle, wrapping
+    // onto a second row on a phone), not only when the window resizes.
+    const headerEl = document.querySelector('.header');
+    if (headerEl && typeof ResizeObserver === 'function') {
+      new ResizeObserver(updateHeaderHeight).observe(headerEl);
+    } else {
+      window.addEventListener('resize', updateHeaderHeight);
+    }
 
     showFilesMessage('Loading...');
 
@@ -1307,9 +1538,11 @@
     updateViewedCount();
     restoreDrafts();
     applyHideResolved();
-    scrollToHashHeading();
     // Story layer (opt-in). No-op when session.story is absent.
     applyStoryPresence();
+    // After the story layout is in place, so a comment link opens the
+    // chapter that holds the comment.
+    scrollToHashHeading();
     updateDiffModeToggle();
   }
 
@@ -1537,7 +1770,7 @@
         const anyExpanded = files.some(function(f) { return !f.collapsed; });
         if (pierreViewActive() && pierreView) {
           pierreView.setAllCollapsed(files, anyExpanded);
-          critFind.filesChanged();
+          pierreFindLoadPending();
         } else {
           for (let i = 0; i < files.length; i++) {
             files[i].collapsed = anyExpanded;
@@ -2322,6 +2555,7 @@
       if (isHideResolved() && c.resolved) continue;
       const el = c.resolved ? createResolvedElement(c, filePath) : createCommentElement(c, filePath);
       el.classList.add('outdated-comment');
+      unlinkLineRef(el);
       const headerLeft = el.querySelector('.comment-header-left');
       if (headerLeft) {
         const badge = document.createElement('span');
@@ -2359,7 +2593,7 @@
     function toggle() {
       const refocus = document.activeElement === chevron;
       pierreView.setCollapsed(file, !file.collapsed);
-      critFind.filesChanged();
+      pierreFindLoadPending();
       header.classList.toggle('collapsed', !!file.collapsed);
       chevron.setAttribute('aria-expanded', String(!file.collapsed));
       if (refocus) keepChevronFocus(filePath);
@@ -2461,9 +2695,6 @@
             disposePierreView();
             renderAllFiles();
             if (storyActive()) renderStory();
-            // A find jump made while the workers were starting went to the
-            // old view; make it again in the new one.
-            critFind.revealCurrent();
           });
         },
       });
@@ -2496,6 +2727,9 @@
       // file's body; Pierre's estimate must include it or scroll positions
       // drift 1px per open file. The top border replaces the header's own.
       itemMetrics: { paddingTop: 0, paddingBottom: 1 },
+      // Load lazy files once there is something to find (not on an empty open).
+      onSearchStateChange: function(state) { if (state && state.text) pierreFindLoadPending(); },
+      onItemCollapsedChange: pierreFindOpenedFile,
       annotations: pierreAnnotationsFor,
       prepareHunks: pierrePreparedHunks,
       isDocumentView: function(file) { return pierreIsDocumentView(file) || !!pierrePlaceholderText(file); },
@@ -2524,7 +2758,6 @@
     if (pierreUnsubscribeTree) pierreUnsubscribeTree();
     let treeSyncQueued = false;
     pierreUnsubscribeTree = pierreView.viewer.subscribeToScroll(function() {
-      critFind.rowsChanged();
       rememberPierreReaderAnchor();
       if (treeSyncQueued) return;
       treeSyncQueued = true;
@@ -2933,102 +3166,108 @@
     return container;
   }
 
-  // ----- Find in diff (Cmd/Ctrl+F) -----
-  // Pierre only mounts rows near the viewport, so the browser's find misses
-  // the rest. crit-find.js searches the model and jumps with Pierre's scroll
-  // API. Rows match what Pierre shows: the prepared hunks for diffs, the
-  // whole file in files mode. Collapsed (and viewed) files, rendered
-  // documents and placeholders show no code rows and are skipped.
-  // Rows are cached per file while what they are built from is unchanged,
-  // so re-searching (as lazy files land) does not rebuild every file. Hunks
-  // are compared one by one: comment and small-gap expansion splice merged
-  // hunks into the same array.
-  const pierreFindRowCache = new WeakMap();
-  function pierreFindRows(file) {
-    if (!file || file.lazy || file.orphaned || file.collapsed) return [];
-    if (pierreIsDocumentView(file) || pierrePlaceholderText(file)) return [];
-    const fileView = pierreIsFileView(file);
-    const hunks = fileView ? [] : pierrePreparedHunks(file);
-    const cached = pierreFindRowCache.get(file);
-    if (cached && cached.fileView === fileView && cached.content === file.content &&
-        cached.hunks.length === hunks.length && cached.hunks.every(function(h, i) { return h === hunks[i]; })) {
-      return cached.rows;
-    }
-    const rows = fileView ? pierreFileFindRows(file) : pierreDiffFindRows(hunks);
-    pierreFindRowCache.set(file, { fileView: fileView, content: file.content, hunks: hunks.slice(), rows: rows });
-    return rows;
+  // ----- Find in the review list (Cmd/Ctrl+F) -----
+  // Pierre's CodeView search panel searches, highlights and steps through
+  // matches; it also opens collapsed files and hidden context when it lands
+  // on a match (pierreFindOpenedFile keeps Crit's state in step). Two gaps
+  // are Crit's:
+  // - Its Cmd/Ctrl+F only listens inside the CodeView, so the page opens
+  //   the panel. With nothing to search (only rendered documents, a plan
+  //   review), or settings or the diagram overlay up, Cmd+F is left to the
+  //   browser, as is a second press inside the panel. On macOS Ctrl+F is
+  //   left alone: it moves the caret in text fields.
+  // - It only searches text already in an item, and lazy files are blank
+  //   placeholders until loaded. While the panel is open they are loaded
+  //   one at a time; Pierre rescans each item as it updates.
+  function pierreFindActive() {
+    return !!pierreView && pierreViewActive() && !settingsPanelOpen &&
+      !document.querySelector('.diagram-overlay.active') &&
+      files.some(function(f) { return !f.orphaned && !pierreIsDocumentView(f) && !pierrePlaceholderText(f); });
   }
 
-  function pierreFileFindRows(file) {
-    const lines = (file.content || '').split('\n');
-    return lines.map(function(text, i) { return { side: '', line: i + 1, text: text }; });
+  function pierreFindOpen() {
+    return !!pierreView && pierreView.viewer.isSearchOpen();
   }
 
-  function pierreDiffFindRows(hunks) {
-    const rows = [];
-    for (let h = 0; h < hunks.length; h++) {
-      const lines = hunks[h].Lines || [];
-      for (let i = 0; i < lines.length; i++) {
-        const l = lines[i];
-        if (l.Type === 'del') rows.push({ side: 'old', line: l.OldNum, text: l.Content || '' });
-        else rows.push({ side: '', line: l.NewNum, text: l.Content || '' });
+  let pierreFindLoadRun = null;
+  function pierreFindLoadPending() {
+    if (pierreFindLoadRun || !pierreFindOpen()) return;
+    // One run per view: a rebuilt list starts its own (disposePierreView
+    // drops this one), and the loop stops when the view it loads into goes.
+    const view = pierreView;
+    const tried = new Set();
+    const step = function() {
+      const file = pierreView === view && pierreFindOpen() &&
+        files.find(function(f) { return f.lazy && !f.orphaned && !tried.has(f.path); });
+      if (!file) { if (pierreFindLoadRun && pierreView === view) pierreFindLoadRun = null; return null; }
+      tried.add(file.path);
+      return Promise.resolve(view.ensureLoaded(file.path)).catch(function() { return null; }).then(step);
+    };
+    pierreFindLoadRun = Promise.resolve().then(step);
+  }
+
+  function pierreFindOpenedFile(path, collapsed) {
+    const file = getFileByPath(path);
+    if (!file || !!file.collapsed === collapsed) return;
+    file.collapsed = collapsed;
+    renderFileByPath(path);
+  }
+
+  (function() {
+    const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+    document.addEventListener('keydown', function(e) {
+      // While search is open Pierre closes it on any Esc inside the
+      // CodeView and stops the event, so a comment form there could not
+      // cancel. Pierre skips events already marked handled: do that for
+      // text fields in the review list (the panel's own input shows up as
+      // the panel host here, so it is not one of them).
+      if (e.key === 'Escape') {
+        const t = e.target;
+        const list = document.getElementById('filesContainer');
+        const textField = t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && /^(text|search|url|email|)$/.test(t.type || '')));
+        if (pierreFindOpen() && textField && list && list.contains(t)) e.preventDefault();
+        return;
       }
-    }
-    return rows;
-  }
-
-  const critFind = window.crit.find.createFind({
-    // Story chapters are Pierre hosts too; only the review list is searched.
-    hostSelector: '#filesContainer diffs-container',
-    // Esc from here (or the page body) closes the bar.
-    scopeSelector: '#filesContainer',
-    files: function() { return files; },
-    linesFor: pierreFindRows,
-    // With only rendered documents (a plan review) there is nothing to
-    // search; leave Cmd+F to the browser.
-    isActive: function() {
-      // The diagram overlay (z-index 500) covers the bar (300).
-      return !!pierreView && pierreViewActive() && !settingsPanelOpen &&
-        !document.querySelector('.diagram-overlay.active') &&
-        files.some(function(f) { return !f.orphaned && !pierreIsDocumentView(f) && !pierrePlaceholderText(f); });
-    },
-    isPending: function(file) { return !!file.lazy && !file.collapsed; },
-    // Start from the file at the top of the list, like the browser's find
-    // starts from the viewport.
-    startFile: function() {
-      const viewer = pierreView && pierreView.viewer;
-      const paths = pierreView ? pierreView.renderedPaths() : [];
-      if (!viewer || paths.length === 0) return null;
-      const top = viewer.getScrollTop();
-      let topPath = paths[0];
-      for (let i = 0; i < paths.length; i++) {
-        if (viewer.getTopForItem(paths[i]) <= top + 60) topPath = paths[i];
+      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!mod || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'f' && !e.shiftKey) {
+        if (!pierreFindActive()) return;
+        const active = document.activeElement;
+        if (pierreFindOpen() && active && active.closest && active.closest('[data-search-panel-overlay]')) return;
+        e.preventDefault();
+        pierreView.viewer.openSearch();
+      } else if (key === 'g' && pierreFindOpen() && pierreFindActive()) {
+        // Pierre's find-again also only listens inside the CodeView.
+        e.preventDefault();
+        e.stopPropagation();
+        pierreView.viewer.navigateSearch(e.shiftKey ? 'previous' : 'next');
       }
-      return topPath;
-    },
-    load: function(path) { return pierreView ? pierreView.ensureLoaded(path) : null; },
-    reveal: function(match, isCurrent) {
-      if (!pierreView) return null;
-      return pierreView.ensureLoaded(match.path).then(function() {
-        if (!pierreView || !isCurrent()) return null;
-        pinTreeActive(match.path);
-        return pierreView.scrollToLine(match.path, match.line, match.side, 'center');
-      });
-    },
-  });
+    }, true);
+  })();
 
+  // The search panel and its match highlights take Crit's colours; the
+  // override variables are Pierre's documented hooks.
+  const PIERRE_FIND_CSS = ':host {' +
+    '--diffs-bg-search-match-override: var(--crit-find-bg);' +
+    '--diffs-bg-search-match-current-override: var(--crit-find-current-bg);' +
+    '--diffs-fg-search-match-current-override: var(--crit-find-current-fg);' +
+    '--diffs-widget-bg: var(--crit-bg-card);' +
+    '--diffs-widget-fg: var(--crit-fg-primary);' +
+    '--diffs-widget-border: var(--crit-border);' +
+    '}';
   // ----- Quote highlights inside Pierre (CSS Custom Highlight API) -----
   // Comments created from a text selection carry `quote` (+ quote_offset).
   // Pierre owns the code DOM (shadow roots, virtualized), so instead of
   // wrapping text in <mark> we register Ranges with CSS.highlights; the
   // ::highlight(crit-quote) rule is injected into Pierre via unsafeCSS.
-  const PIERRE_UNSAFE_CSS = window.crit.pierreDOM.unsafeCSS + window.crit.find.unsafeCSS;
+  const PIERRE_UNSAFE_CSS = window.crit.pierreDOM.unsafeCSS + PIERRE_FIND_CSS;
   const pierreDecorations = window.crit.pierreDOM.createDecorations();
 
   function pierreQuotedComments(file) {
     if (!file) return [];
     const quoted = (file.comments || []).filter(function(c) { return c.quote && !c.resolved && c.scope !== 'file'; })
-      .map(function(c) { return { start: c.start_line, end: c.end_line, side: c.side || '', quote: c.quote, offset: c.quote_offset }; })
+      .map(function(c) { return { id: c.id, start: c.start_line, end: c.end_line, side: c.side || '', quote: c.quote, offset: c.quote_offset }; })
       .concat(getFormsForFile(file.path).filter(function(f) { return f.quote && !f.editingId; })
         .map(function(f) { return { start: f.startLine, end: f.endLine, side: f.side || '', quote: f.quote, offset: f.quoteOffset }; }));
     return quoted;
@@ -3089,7 +3328,6 @@
   function onPierrePostRender(filePath, node, phase) {
     const host = window.crit.pierreDOM.hostFor(node);
     if (!host) return;
-    critFind.rowsChanged();
     if (phase === 'unmount') { pierreDecorations.unmount(host); return; }
     host.toggleAttribute('data-crit-file-view', session.mode === 'files' && pierreIsFileView(getFileByPath(filePath)));
     pierreDecorations.mount(host, filePath, pierreQuotedComments(getFileByPath(filePath)));
@@ -3236,6 +3474,7 @@
       container.parentNode.insertBefore(conversation, container);
     }
     if (pierreView) { pierreView.destroy(); pierreView = null; }
+    pierreFindLoadRun = null;
     // The next view creates its own ResizeObserver. Ours must be created after
     // it to run after Pierre's scroll fix, so drop it with the view.
     if (pierreDocumentResizeObserver) { pierreDocumentResizeObserver.disconnect(); pierreDocumentResizeObserver = null; }
@@ -3272,12 +3511,17 @@
     // setItems replaces every row. Pierre drops its scroll anchor when the
     // row it was holding is replaced, which throws the reader down the file.
     // Put the scroll back before the document is redrawn, so the line-number
-    // retarget only has to account for lines inserted above it.
-    if (savedScroll !== null) scroller.scrollTop = savedScroll;
+    // retarget only has to account for lines inserted above it. The reader
+    // anchor owns this scroll: drop any hold setFiles asked Pierre for, or
+    // Pierre applies it a frame later, on top of the retarget.
+    if (savedScroll !== null) {
+      view.viewer.cancelScroll();
+      scroller.scrollTop = savedScroll;
+    }
     files.forEach(function(f) { if (pierreIsDocumentView(f)) refreshPierreDocument(f.path); });
     rebuildNavList();
     applyHideResolved();
-    critFind.filesChanged();
+    pierreFindLoadPending();
   }
 
   // Re-publish one file after a comment/form change. Thread cards are
@@ -3290,7 +3534,7 @@
     for (let i = 0; i < file.comments.length; i++) keys.push(pierreThreadKey(file.comments[i].id));
     keys.push('outdated:' + filePath, 'placeholder:' + filePath);
     pierreView.refreshFile(file, keys);
-    critFind.filesChanged();
+    pierreFindLoadPending();
     // The document keeps its element; its contents (line comments, forms,
     // typed text via saveOpenFormContent) are rebuilt in place.
     refreshPierreDocument(filePath);
@@ -5070,7 +5314,8 @@
         textarea.selectionStart = textarea.selectionEnd = start + text.length;
         textarea.focus();
         textarea.dispatchEvent(new Event('input'));
-      }
+      },
+      onEdit: function(item) { openSettingsPanel('templates', { expand: item.index }); },
     });
 
     const saveTemplateBtn = document.createElement('button');
@@ -5078,7 +5323,7 @@
     saveTemplateBtn.textContent = '+ Template';
     saveTemplateBtn.addEventListener('click', function(e) {
       e.preventDefault();
-      showSaveTemplateDialog(textarea, templateBar);
+      openSettingsPanel('templates', { expand: 'new', text: textarea.value.trim() });
     });
 
     const suggestBtn = document.createElement('button');
@@ -5094,65 +5339,6 @@
 
     actions.insertBefore(leftGroup, actions.firstChild);
     form.insertBefore(templateBar, form.querySelector('textarea'));
-  }
-
-  function showSaveTemplateDialog(textarea, templateBar) {
-    const text = textarea.value.trim();
-    if (!text) {
-      textarea.focus();
-      return;
-    }
-    const overlay = document.createElement('div');
-    overlay.className = 'save-template-overlay active';
-
-    const dialog = document.createElement('div');
-    dialog.className = 'save-template-dialog';
-
-    const title = document.createElement('h3');
-    title.textContent = 'Save as template';
-    dialog.appendChild(title);
-
-    const desc = document.createElement('p');
-    desc.textContent = 'Edit the template text, then save.';
-    dialog.appendChild(desc);
-
-    const input = document.createElement('textarea');
-    input.className = 'save-template-input';
-    input.value = text;
-    input.rows = 3;
-    dialog.appendChild(input);
-
-    const btns = document.createElement('div');
-    btns.className = 'save-template-actions';
-
-    const cancelBtn = document.createElement('button');
-    cancelBtn.className = 'btn btn-sm';
-    cancelBtn.textContent = 'Cancel';
-    cancelBtn.addEventListener('click', function() { overlay.remove(); textarea.focus(); });
-
-    const saveBtn = document.createElement('button');
-    saveBtn.className = 'btn btn-sm btn-primary';
-    saveBtn.textContent = 'Save';
-    saveBtn.addEventListener('click', function() {
-      const val = input.value.trim();
-      if (!val) return;
-      templateBar._saveNew(val);
-      overlay.remove();
-      textarea.focus();
-    });
-
-    btns.appendChild(cancelBtn);
-    btns.appendChild(saveBtn);
-    dialog.appendChild(btns);
-
-    bindSubmitCancelKeys(input, function() { saveBtn.click(); }, function() { cancelBtn.click(); }, { stopPropagation: false });
-
-    overlay.appendChild(dialog);
-    overlay.addEventListener('click', function(e) {
-      if (e.target === overlay) { overlay.remove(); textarea.focus(); }
-    });
-    document.body.appendChild(overlay);
-    requestAnimationFrame(function() { input.focus(); input.select(); });
   }
 
   // ===== File Picker Autocomplete =====
@@ -5955,7 +6141,9 @@
       iconChevron: ICON_CHEVRON,
       linkifyDom: linkifyCommentRefsInDom,
     }, opts.deps || {});
-    return window.crit.commentCard.buildCommentCard(comment, filePath, merged);
+    const parts = window.crit.commentCard.buildCommentCard(comment, filePath, merged);
+    parts.actions.appendChild(createCommentLinkButton(comment.id));
+    return parts;
   }
 
   function createCommentElement(comment, filePath) {
@@ -5970,6 +6158,7 @@
       showLineRef: true,
       showReplyInput: true,
     });
+    linkLineRefToQuote(parts.card, comment, filePath);
 
     const editBtn = document.createElement('button');
     editBtn.title = 'Edit';
@@ -7067,6 +7256,7 @@
       showLineRef: true,
       showReplyInput: true,
     });
+    linkLineRefToQuote(parts.card, comment, filePath);
 
     const unresolveBtn = document.createElement('button');
     unresolveBtn.className = 'resolve-btn resolve-btn--active';
@@ -8295,6 +8485,10 @@
 
   // Scroll the review list so `el` sits `offset` px below its top edge.
   function scrollReviewToElement(el, offset, behavior) {
+    // Pierre keeps a jump it was asked for (tree click, collapse) until it
+    // settles, and only wheel, pointer or key input cancels it; a scroll made
+    // here in the meantime would be undone on its next frame.
+    if (pierreView) pierreView.viewer.cancelScroll();
     const scroller = reviewScroller();
     const delta = el.getBoundingClientRect().top - reviewScrollerTop() - offset;
     if (scroller === window) window.scrollTo({ top: window.scrollY + delta, behavior: behavior });
@@ -8343,6 +8537,7 @@
     const hash = window.location.hash;
     if (!hash || hash === '#') return;
     const id = decodeURIComponent(hash.slice(1));
+    if (goToLinkedComment(id)) return;
     // Ids and names in a document's raw HTML carry a user-content- prefix
     // (document-html.js), so #foo also finds the author's id="foo" or
     // name="foo", as on GitHub.
@@ -9936,11 +10131,24 @@
           loadCodeFonts(cachedConfig);
         }
         renderShortcutsPane();
+        renderTemplatesPane();
       },
       onTabSwitch: function (tab) { settingsPanelTab = tab; },
-      onClose: function () { settingsPanelOpen = false; },
+      onClose: function () { settingsPanelOpen = false; refreshTemplateBars(); },
     });
     return settingsCtl;
+  }
+
+  // Settings may have reordered, edited or removed templates: redraw the
+  // template bars of the forms already on the page, Pierre's shadow roots too.
+  function refreshTemplateBars() {
+    const roots = [document].concat(Array.from(document.querySelectorAll('diffs-container'))
+      .map(function(host) { return host.shadowRoot; }).filter(Boolean));
+    roots.forEach(function(root) {
+      root.querySelectorAll('.comment-template-bar').forEach(function(bar) {
+        if (typeof bar._populate === 'function') bar._populate();
+      });
+    });
   }
 
   function loadCodeFonts(cfg) {
@@ -9963,11 +10171,13 @@
       if (codeFontsRequest === request) codeFontsRequest = null;
     });
   }
-  function openSettingsPanel(tab) {
+  // paneOptions reach the Comment templates tab: { expand: index | 'new', text }.
+  function openSettingsPanel(tab, paneOptions) {
     settingsPanelTab = tab || 'settings';
     settingsPanelOpen = true;
     const ctl = getSettingsCtl();
     if (ctl) ctl.open(settingsPanelTab);
+    if (paneOptions && settingsPanelTab === 'templates') renderTemplatesPane(paneOptions);
   }
 
   function applyHideResolved() {
@@ -9995,6 +10205,12 @@
       syncPendingUpdateButtons: syncPendingUpdateButtons,
       announceCopy: announceCopy,
       escape: escapeHtml,
+      selectionToolbar: window.crit.selectionToolbar,
+      commentTemplates: window.crit.commentTemplates,
+      openCommentTemplates: function () {
+        const ctl = getSettingsCtl();
+        if (ctl) ctl.switchTab('templates');
+      },
       themePalettes: window.crit.palettes,
       paletteDefaults: window.crit.themePalette.pair(loadSettings(), window.crit.palettes),
       onRendererSettingChange: async function(key, value) {
@@ -10045,7 +10261,17 @@
   function renderShortcutsPane() {
     const shared = window.crit && window.crit.settingsPanes;
     if (shared && shared.renderShortcutsPane) {
-      shared.renderShortcutsPane(document.getElementById('shortcutsPane'), { mode: 'code-review' });
+      shared.renderShortcutsPane(document.getElementById('shortcutsPane'), {
+        mode: 'code-review',
+        templates: window.crit.commentTemplates,
+      });
+    }
+  }
+
+  function renderTemplatesPane(options) {
+    const shared = window.crit && window.crit.settingsPanes;
+    if (shared && shared.renderTemplatesPane) {
+      shared.renderTemplatesPane(document.getElementById('templatesPane'), window.crit.commentTemplates, options);
     }
   }
 
@@ -10065,8 +10291,13 @@
   });
 
   document.addEventListener('keydown', function(e) {
-    const tag = document.activeElement.tagName;
-    if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || document.activeElement.isContentEditable) {
+    // Follow focus into shadow roots: Pierre's search input sits in one, and
+    // document.activeElement only names its host, so typed letters would
+    // fire shortcuts.
+    let focused = document.activeElement;
+    while (focused && focused.shadowRoot && focused.shadowRoot.activeElement) focused = focused.shadowRoot.activeElement;
+    const tag = focused ? focused.tagName : '';
+    if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || (focused && focused.isContentEditable)) {
       if (e.key === 'Escape' && activeForms.length > 0) {
         e.preventDefault();
         const ta = document.activeElement;
@@ -10091,6 +10322,7 @@
     if (settingsPanelOpen) return;
 
     const shortcutRegistry = window.crit && window.crit.shortcuts;
+    if (handleTemplateShortcut(e, shortcutRegistry)) return;
     const shortcutAction = shortcutRegistry ? shortcutRegistry.actionForEvent(e, 'code-review') : '';
     if (!shortcutAction && (e.metaKey || e.ctrlKey || e.altKey)) return;
     const interactive = e.target && e.target.closest && e.target.closest(
@@ -10316,9 +10548,6 @@
       }
       case 'Escape': {
         e.preventDefault();
-        // The find bar is the top layer, unless the diagram overlay or the
-        // stack chip popover (their own Esc handlers run after this one) is.
-        if (!document.querySelector('.diagram-overlay.active') && !isStackChipOpen() && critFind.closeFromEscape(e)) break;
         if (reviewCommentFormActive) {
           if (confirmDiscardReviewCommentForm()) cancelReviewCommentForm();
         }
@@ -10355,23 +10584,27 @@
 
   // ===== Select-to-Comment helper =====
   // Selection alone never opens the form — copying text stays unhindered.
-  // The user presses `c` after selecting to comment on the selection.
-  // Returns true if a form was opened from an active selection.
-  function tryOpenFormFromSelection() {
-    const selection = window.getSelection();
+  // The user presses `c` after selecting, or clicks Comment on the selection
+  // toolbar, to comment on the selection.
+
+  // Resolves a selection into the form `c` would open, without touching the
+  // selection: { form, range } with openForm's arguments and a live Range
+  // over the selected text, or null when the selection is not commentable.
+  function resolveSelectionComment(selection) {
     // Code lines (Pierre shadow roots, list or story); otherwise the light
     // DOM path below (rendered markdown documents).
     const sel = window.crit.pierreDOM.pierreSelectionForComment(selection);
     if (sel) {
-      selection.removeAllRanges();
-      openForm({
-        filePath: sel.filePath, afterBlockIndex: null, startLine: sel.startLine, endLine: sel.endLine,
-        editingId: null, side: sel.side || undefined, quote: sel.quote, quoteOffset: sel.quoteOffset,
-      });
-      return true;
+      return {
+        range: sel.range,
+        form: {
+          filePath: sel.filePath, afterBlockIndex: null, startLine: sel.startLine, endLine: sel.endLine,
+          editingId: null, side: sel.side || undefined, quote: sel.quote, quoteOffset: sel.quoteOffset,
+        },
+      };
     }
     const range = getLineRangeFromSelection(selection);
-    if (!range) return false;
+    if (!range) return null;
 
     // Capture the selected text for the quote field.
     // If the selection covers the full text of the line range, skip the quote.
@@ -10383,22 +10616,29 @@
         // Strip diff gutter markers (+/-) from the start of each line
         selectedText = selectedText.replace(/^[+\-]/gm, '').trim();
 
+        // Blocks overlapping the line range, ordered by the first selected
+        // line they hold, then document order. One pass over the blocks: this
+        // runs on every mouse selection (selection toolbar), and plans can
+        // hold thousands of blocks.
+        const blocks = [];
+        document.querySelectorAll('.line-block[data-file-path]').forEach(function(el, index) {
+          if (el.dataset.filePath !== range.filePath) return;
+          const s = parseInt(el.dataset.startLine), endLn = parseInt(el.dataset.endLine);
+          if (s <= range.endLine && endLn >= range.startLine) {
+            blocks.push({ el: el, first: Math.max(s, range.startLine), index: index });
+          }
+        });
+        blocks.sort(function(a, b) { return a.first - b.first || a.index - b.index; });
         let fullText = '';
         const contentEls = [];
-        for (let ln = range.startLine; ln <= range.endLine; ln++) {
-          document.querySelectorAll('.line-block[data-file-path]').forEach(function(el) {
-            if (el.dataset.filePath !== range.filePath) return;
-            const s = parseInt(el.dataset.startLine), endLn = parseInt(el.dataset.endLine);
-            if (s <= ln && endLn >= ln) {
-              el.querySelectorAll('.line-content').forEach(function(content) {
-                if (contentEls.indexOf(content) === -1) {
-                  fullText += (fullText ? '\n' : '') + content.textContent.trim();
-                  contentEls.push(content);
-                }
-              });
+        blocks.forEach(function(block) {
+          block.el.querySelectorAll('.line-content').forEach(function(content) {
+            if (contentEls.indexOf(content) === -1) {
+              fullText += (fullText ? '\n' : '') + content.textContent.trim();
+              contentEls.push(content);
             }
           });
-        }
+        });
         // Prefer text clipped to side-filtered contentEls so unified del+add
         // selections don't pollute the quote with the opposite side.
         const clipped = selectedTextWithinElements(selection, contentEls);
@@ -10446,17 +10686,115 @@
       }
     } catch { /* quote is a nice-to-have, don't break form opening */ }
 
+    return {
+      range: selection.getRangeAt(0),
+      form: {
+        filePath: range.filePath,
+        afterBlockIndex: range.afterBlockIndex,
+        startLine: range.startLine,
+        endLine: range.endLine,
+        editingId: null,
+        quote: quote,
+        quoteOffset: quoteOffset
+      },
+    };
+  }
+
+  // Returns true if a form was opened from an active selection.
+  function tryOpenFormFromSelection() {
+    const selection = window.getSelection();
+    const resolved = resolveSelectionComment(selection);
+    if (!resolved) return false;
     selection.removeAllRanges();
-    openForm({
-      filePath: range.filePath,
-      afterBlockIndex: range.afterBlockIndex,
-      startLine: range.startLine,
-      endLine: range.endLine,
-      editingId: null,
-      quote: quote,
-      quoteOffset: quoteOffset
-    });
+    openForm(resolved.form);
     return true;
+  }
+
+  // ===== Selection toolbar =====
+  // A Comment button above a mouse selection that `c` could comment on, then
+  // one button per pinned comment template. It opens nothing by itself, so
+  // selecting to copy or to read stays as it was. Settings > Selection
+  // toolbar places it or turns it off.
+  function selectionToolbarPlacement() {
+    return getSetting('selectionToolbar', window.crit.selectionToolbar.DEFAULT_PLACEMENT);
+  }
+  // Off was a position before it became the "Enable selection toolbar" switch.
+  if (selectionToolbarPlacement() === 'off') {
+    setSetting('selectionToolbarEnabled', false);
+    setSetting('selectionToolbar', window.crit.selectionToolbar.DEFAULT_PLACEMENT);
+  }
+
+  // A pinned template comments the resolved selection in one click, as `c`
+  // then typing the template would. The key is the comment's own, so no open
+  // form or draft is touched.
+  async function submitPinnedTemplate(form, text) {
+    const created = await submitComment(text, Object.assign({}, form, { formKey: 'pinned:' + Date.now() }));
+    if (!created) window.crit.shared.showToast('Could not save the comment. Try again.', { kind: 'error' });
+  }
+
+  // A template's own shortcut comments the current selection with it, mouse
+  // or keyboard selection alike, as `c` opens the form there. Without a
+  // commentable selection the key goes on to crit's keymap.
+  function handleTemplateShortcut(e, registry) {
+    const templates = window.crit.commentTemplates;
+    if (!registry || !templates) return false;
+    const item = templates.findByShortcut(registry.eventToBinding(e));
+    if (!item) return false;
+    const selection = window.getSelection();
+    const resolved = selection ? resolveSelectionComment(selection) : null;
+    if (!resolved) return false;
+    e.preventDefault();
+    selection.removeAllRanges();
+    submitPinnedTemplate(resolved.form, item.text);
+    return true;
+  }
+
+  window.crit.selectionToolbar.create({
+    label: 'Comment',
+    ariaLabel: 'Comment on selection',
+    // The blue "+" of the line gutter: the same action, the same mark.
+    icon: '<span class="crit-selection-toolbar-add">+</span>',
+    shortcut: function() { return window.crit.shortcuts ? window.crit.shortcuts.getBinding('comment') : ''; },
+    topBoundary: selectionToolbarTopBoundary,
+    shadowRoots: function() {
+      return Array.from(document.querySelectorAll('diffs-container'))
+        .map(function(host) { return host.shadowRoot; }).filter(Boolean);
+    },
+    enabled: function() { return !settingsPanelOpen && getSetting('selectionToolbarEnabled', true) !== false; },
+    placement: selectionToolbarPlacement,
+    buttonStyle: function() { return getSetting('selectionToolbarButtonStyle', 'both'); },
+    showShortcuts: function() { return getSetting('selectionToolbarShortcuts', true) !== false; },
+    pinned: function() {
+      return getSetting('selectionToolbarTemplates', true) !== false ? window.crit.commentTemplates.getPinnedTemplates() : [];
+    },
+    resolve: function(selection) {
+      const resolved = resolveSelectionComment(selection);
+      return resolved && { range: resolved.range, data: resolved.form };
+    },
+    onComment: function(form) {
+      // The form resolved when the bar appeared: Pierre may have replaced the
+      // selected nodes since, but the lines and the quote still hold.
+      const selection = window.getSelection();
+      if (selection) selection.removeAllRanges();
+      openForm(form);
+    },
+    onPinned: function(form, item) {
+      const selection = window.getSelection();
+      if (selection) selection.removeAllRanges();
+      submitPinnedTemplate(form, item.text);
+    },
+  });
+
+  // Bottom of the chrome stuck to the top of the viewport (page header and a
+  // stuck file header), which the toolbar must not cover.
+  function selectionToolbarTopBoundary() {
+    const header = document.querySelector('.header');
+    let bottom = header ? header.getBoundingClientRect().bottom : 0;
+    document.querySelectorAll('.file-header').forEach(function(el) {
+      const rect = el.getBoundingClientRect();
+      if (rect.height > 0 && rect.top <= bottom + 1 && rect.bottom > bottom) bottom = rect.bottom;
+    });
+    return bottom;
   }
 
   // ===== Stack breadcrumb + working-tree pill =====

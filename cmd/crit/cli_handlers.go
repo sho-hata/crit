@@ -6,6 +6,7 @@ import (
 	"github.com/sho-hata/crit/internal/config"
 	"github.com/sho-hata/crit/internal/github"
 	"github.com/sho-hata/crit/internal/live"
+	"github.com/sho-hata/crit/internal/migrate"
 	"github.com/sho-hata/crit/internal/preview"
 	"github.com/sho-hata/crit/internal/review"
 	"github.com/sho-hata/crit/internal/session"
@@ -23,6 +24,9 @@ func runStop(args []string)     { clicmd.Exit(session.RunStop(args)) }
 func runStatus(args []string)   { clicmd.Exit(session.RunStatus(args)) }
 func runCleanup(args []string)  { clicmd.Exit(review.RunCleanup(args)) }
 func runPR(args []string)       { clicmd.Exit(github.RunPR(args)) }
+
+// runMigrateXDG is transitional (GitHub issue #1227).
+func runMigrateXDG(args []string) { clicmd.Exit(migrate.RunMigrateXDG(args)) }
 
 func runLive(args []string)    { live.RunLive(args) }
 func runPreview(args []string) { preview.RunPreview(args) }
