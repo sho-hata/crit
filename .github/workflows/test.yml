@@ -214,7 +214,7 @@ jobs:
         run: bash scripts/install-lsp-servers.sh
 
       - name: Run real-server tests
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: go test -run 'TestReal' -count=1 -v ./internal/lsp/
         env:
           CRIT_LSP_REAL: 1

@@ -1,8 +1,10 @@
 package lsp
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -38,5 +40,39 @@ func TestCargoRegistrySrcFollowsCargoHome(t *testing.T) {
 	}
 	if got := cargoRegistrySrc(); got != src {
 		t.Errorf("cargoRegistrySrc() = %q, want %q", got, src)
+	}
+}
+
+func TestRustToolchainPinsTheDefaultSysroot(t *testing.T) {
+	t.Parallel()
+	missing := errors.New("error: Unknown binary 'rust-analyzer' in official toolchain")
+	for _, tc := range []struct {
+		name    string
+		failing string
+		want    []string
+	}{
+		{name: "installed", want: []string{"RUSTUP_TOOLCHAIN=/rustup/toolchains/stable"}},
+		{name: "component missing", failing: "rust-analyzer"},
+		{name: "no rustc", failing: "rustc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			run := func(argv ...string) ([]byte, error) {
+				if argv[0] == tc.failing {
+					return nil, missing
+				}
+				return []byte("/rustup/toolchains/stable\n"), nil
+			}
+			env, err := rustToolchain(run)
+			if tc.want == nil {
+				if err == nil {
+					t.Errorf("rustToolchain = %v, want an error", env)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(env, tc.want) {
+				t.Errorf("rustToolchain = %v, %v; want %v", env, err, tc.want)
+			}
+		})
 	}
 }

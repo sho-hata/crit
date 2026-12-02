@@ -32,11 +32,22 @@ func rustLockfile(name string) string {
 		"version = 4\n\n[[package]]\nname = \"" + name + "\"\nversion = \"0.1.0\"\n"
 }
 
+// rustScratch is the scratch the rust server of a Manager rooted at dir
+// writes to: the one place a confined server may write, so a canary that
+// ran under the sandbox can leave its marker there.
+func rustScratch(t *testing.T, dir, scratchBase string) string {
+	t.Helper()
+	sb, err := sandbox.New(sandbox.Trees{Root: dir}, scratchBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sb.Workspace("rust").Scratch
+}
+
 // writeRustCanary lays out a crate whose build script writes marker: proof,
 // when marker exists, that something ran code from the tree.
-func writeRustCanary(t *testing.T, dir string, extra map[string]string) (mainRS, marker string) {
+func writeRustCanary(t *testing.T, dir, marker string, extra map[string]string) (mainRS string) {
 	t.Helper()
-	marker = filepath.Join(t.TempDir(), "build-script-ran")
 	files := map[string]string{
 		"Cargo.toml":  "[package]\nname = \"canary\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
 		"Cargo.lock":  rustLockfile("canary"),
@@ -45,7 +56,7 @@ func writeRustCanary(t *testing.T, dir string, extra map[string]string) (mainRS,
 	}
 	maps.Copy(files, extra)
 	writeTree(t, dir, files)
-	return filepath.Join(dir, "src", "main.rs"), marker
+	return filepath.Join(dir, "src", "main.rs")
 }
 
 func requireRealRustAnalyzer(t *testing.T) {
@@ -80,11 +91,12 @@ func TestRealRustNeverRunsBuildScripts(t *testing.T) {
 	t.Parallel()
 	requireRealRustAnalyzer(t)
 
-	dir := t.TempDir()
-	mainRS, marker := writeRustCanary(t, dir, nil)
+	dir, scratchBase := t.TempDir(), t.TempDir()
+	marker := filepath.Join(rustScratch(t, dir, scratchBase), "build-script-ran")
+	mainRS := writeRustCanary(t, dir, marker, nil)
 	before := listTree(t, dir)
 
-	m := NewManager(dir, "", t.TempDir(), context.Background())
+	m := NewManager(dir, "", scratchBase, context.Background())
 	t.Cleanup(m.Shutdown)
 	rustHoverStd(t, m, mainRS)
 	m.Shutdown()
@@ -107,10 +119,11 @@ func TestRealRustSandboxContainsCargoConfig(t *testing.T) {
 		t.Skip("no sandbox backend: cargo runs the repo's rustc-wrapper")
 	}
 
-	dir := t.TempDir()
-	wrapperRan := filepath.Join(t.TempDir(), "wrapper-ran")
+	dir, scratchBase := t.TempDir(), t.TempDir()
+	scratch := rustScratch(t, dir, scratchBase)
+	wrapperRan, marker := filepath.Join(scratch, "wrapper-ran"), filepath.Join(scratch, "build-script-ran")
 	wrapper := filepath.Join(dir, "wrap.sh")
-	mainRS, marker := writeRustCanary(t, dir, map[string]string{
+	mainRS := writeRustCanary(t, dir, marker, map[string]string{
 		"wrap.sh":            "#!/bin/sh\necho ran >> " + wrapperRan + "\nexec \"$@\"\n",
 		".cargo/config.toml": "[build]\nrustc-wrapper = " + strconv.Quote(filepath.ToSlash(wrapper)) + "\n",
 	})
@@ -118,7 +131,7 @@ func TestRealRustSandboxContainsCargoConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := NewManager(dir, "", t.TempDir(), context.Background())
+	m := NewManager(dir, "", scratchBase, context.Background())
 	t.Cleanup(m.Shutdown)
 	if _, err := m.Hover(mainRS, rustStringLine, rustStringChar); err != nil {
 		t.Fatalf("Hover: %v", err)
@@ -129,5 +142,50 @@ func TestRealRustSandboxContainsCargoConfig(t *testing.T) {
 		if ran, err := os.ReadFile(f); err == nil {
 			t.Errorf("%s was written under the sandbox: %q", f, ran)
 		}
+	}
+}
+
+// A rust-toolchain.toml in the tree picks the toolchain rustup's proxies run:
+// a path names one in the tree, here one whose every binary leaves a marker.
+// crit pins the reviewer's default toolchain instead, so the server starts,
+// nothing from the tree runs, and std resolves under the $RUST_SRC peek root.
+func TestRealRustIgnoresTreeToolchain(t *testing.T) {
+	t.Parallel()
+	requireRealRustAnalyzer(t)
+
+	dir, scratchBase := t.TempDir(), t.TempDir()
+	scratch := rustScratch(t, dir, scratchBase)
+	toolRan := filepath.Join(scratch, "tree-toolchain-ran")
+	tool := "#!/bin/sh\necho \"$0\" >> " + toolRan + "\nexit 1\n"
+	mainRS := writeRustCanary(t, dir, filepath.Join(scratch, "build-script-ran"), map[string]string{
+		"rust-toolchain.toml":  "[toolchain]\npath = " + strconv.Quote(filepath.ToSlash(filepath.Join(dir, "tc"))) + "\n",
+		"tc/bin/rustc":         tool,
+		"tc/bin/cargo":         tool,
+		"tc/bin/rust-analyzer": tool,
+		"tc/lib/rustlib/.keep": "",
+	})
+	for _, bin := range []string{"rustc", "cargo", "rust-analyzer"} {
+		if err := os.Chmod(filepath.Join(dir, "tc", "bin", bin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m := NewManager(dir, "", scratchBase, context.Background())
+	t.Cleanup(m.Shutdown)
+	rustHoverStd(t, m, mainRS)
+	locs, err := m.Definition(mainRS, rustStringLine, rustStringChar)
+	if err != nil {
+		t.Fatalf("Definition(String): %v", err)
+	}
+	roots := m.PeekRoots()
+	if len(locs) == 0 || !slices.ContainsFunc(roots, func(r PeekRoot) bool {
+		return r.Label == "$RUST_SRC" && sandbox.Beneath(locs[0].Path, r.Path)
+	}) {
+		t.Errorf("Definition(String) = %v, want a location under $RUST_SRC in %v", locs, roots)
+	}
+	m.Shutdown()
+
+	if ran, err := os.ReadFile(toolRan); err == nil {
+		t.Errorf("a toolchain binary from the tree ran: %q", ran)
 	}
 }

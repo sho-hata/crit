@@ -82,6 +82,9 @@ type Client struct {
 	// status is the last experimental/serverStatus (rust-analyzer), nil
 	// until one arrives.
 	status *serverStatus
+	// expectStatus declares serverStatus in Initialize and makes WaitReady
+	// wait for the first one (Language.ServerStatus). Set before Initialize.
+	expectStatus bool
 
 	// settings answers the server's workspace/configuration pulls, keyed by
 	// section name.
@@ -275,6 +278,10 @@ func (c *Client) progressState() (seen, busy bool) {
 	if c.status != nil {
 		return true, !c.status.Quiescent
 	}
+	if c.expectStatus {
+		// Progress before the first status may end between two phases.
+		return true, true
+	}
 	return c.progressSeen, len(c.progressActive) > 0
 }
 
@@ -449,8 +456,6 @@ func (c *Client) Initialize(rootDir string, initOpts map[string]any) error {
 		// Opting in is what makes the server report its startup work at
 		// all — WaitReady has nothing to wait on without this.
 		"window": map[string]any{"workDoneProgress": true},
-		// rust-analyzer reports readiness this way (see serverStatus).
-		"experimental": map[string]any{"serverStatusNotification": true},
 		"textDocument": map[string]any{
 			"hover": map[string]any{
 				"contentFormat": []string{"markdown", "plaintext"},
@@ -458,6 +463,9 @@ func (c *Client) Initialize(rootDir string, initOpts map[string]any) error {
 			"definition": map[string]any{},
 			"references": map[string]any{},
 		},
+	}
+	if c.expectStatus {
+		caps["experimental"] = map[string]any{"serverStatusNotification": true}
 	}
 	if len(c.settings) > 0 {
 		caps["workspace"] = map[string]any{"configuration": true}

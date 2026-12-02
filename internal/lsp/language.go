@@ -73,6 +73,10 @@ type Language struct {
 	// wait would only sit out its grace period. Don't set it for a server that
 	// answers from a half-built project.
 	SkipReadyWait bool
+	// ServerStatus declares experimental/serverStatus (rust-analyzer), and
+	// the ready wait then lasts until a status says quiescent: the server's
+	// load phases are separate progress tokens with gaps between them.
+	ServerStatus bool
 	// OpenSessionFile reports whether the Manager should open absPath, a
 	// review file of this language, next to each request
 	// (Manager.SetSessionFiles); nil opens none. It is for a server that only
@@ -108,6 +112,11 @@ type Language struct {
 	// Env adds server environment, used to steer a tool's writes into
 	// ws.Scratch (GOCACHE). It may not set PATH, HOME or the temp dirs.
 	Env func(ws Workspace) []string
+	// Toolchain resolves, through the confined helper runner, the server
+	// environment that depends on the reviewer's toolchain (appended after
+	// Env's). An error means the server cannot run on this machine, so the
+	// language is not offered (Manager.Offers). nil for none.
+	Toolchain func(run Run) ([]string, error)
 	// Args appends server argv that names a directory under ws.Scratch.
 	Args func(ws Workspace) []string
 	// CacheSweep is housekeeping for a server's on-disk cache that the server
@@ -119,6 +128,34 @@ type Language struct {
 	// swept holds the scratch directories already swept: the cache lives in
 	// the scratch, and a focus change moves the server to another one.
 	swept sync.Map
+
+	toolchainMu sync.Mutex
+	toolchain   *toolchainEntry
+}
+
+// toolchainEntry is one Toolchain result. It depends on the machine, not the
+// tree, so it is shared by every Manager: a success is kept while PATH stays
+// the same, a failure is retried after availableTTL, like a PATH lookup.
+type toolchainEntry struct {
+	path string
+	env  []string
+	err  error
+	at   time.Time
+}
+
+func (l *Language) resolveToolchain(now time.Time, run Run) ([]string, error) {
+	if l.Toolchain == nil {
+		return nil, nil
+	}
+	l.toolchainMu.Lock()
+	defer l.toolchainMu.Unlock()
+	path := os.Getenv("PATH")
+	if c := l.toolchain; c != nil && c.path == path && (c.err == nil || now.Sub(c.at) < availableTTL) {
+		return c.env, c.err
+	}
+	env, err := l.Toolchain(run)
+	l.toolchain = &toolchainEntry{path: path, env: env, err: err, at: now}
+	return env, err
 }
 
 // sweepCacheOnce starts CacheSweep in the background the first time it is
@@ -244,14 +281,17 @@ var languages = []*Language{
 	{
 		Name:    "rust",
 		Command: []string{"rust-analyzer"},
-		// rustInitOptions keeps build scripts and proc macros from running,
-		// but cargo still runs what a tree's .cargo/config.toml names (a
-		// rustc-wrapper): tree code, which is why a PR review offers no
-		// server without the sandbox.
+		// rustInitOptions keeps build scripts and proc macros from running
+		// and rustToolchain keeps rustup from following the tree's
+		// rust-toolchain.toml, but cargo still runs what a tree's
+		// .cargo/config.toml names (a rustc-wrapper): tree code, which is why
+		// a PR review offers no server without the sandbox.
 		IDByExt:        map[string]string{"rs": "rust"},
 		SparsePatterns: []string{"*.rs", "Cargo.toml", "Cargo.lock"},
 		InitOptions:    rustInitOptions,
 		Env:            rustEnv,
+		Toolchain:      rustToolchain,
+		ServerStatus:   true,
 		LocalEnv:       true,
 		ExtraRoots:     rustExtraRoots,
 	},

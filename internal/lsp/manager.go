@@ -543,6 +543,16 @@ func (m *Manager) PeekRoots() []PeekRoot {
 	return roots
 }
 
+// Offers reports whether lang's server can run here: its binary is on PATH
+// and its Toolchain resolves.
+func (m *Manager) Offers(lang *Language) bool {
+	if !lang.Available() {
+		return false
+	}
+	_, err := lang.resolveToolchain(time.Now(), m.run(lang))
+	return err == nil
+}
+
 // run confines a language's helper commands (go env, npm root -g, python3)
 // like its server, with cwd in its scratch rather than the tree.
 func (m *Manager) run(lang *Language) Run {
@@ -628,6 +638,10 @@ func (m *Manager) startServer(ctx context.Context, lang *Language, initOpts, set
 	if !lang.Available() {
 		return nil, fmt.Errorf("lsp: %s not found on PATH", lang.Command[0])
 	}
+	toolchainEnv, err := lang.resolveToolchain(time.Now(), m.run(lang))
+	if err != nil {
+		return nil, fmt.Errorf("lsp: %s: %w", lang.Name, err)
+	}
 	sb, err := m.sandbox()
 	if err != nil {
 		return nil, fmt.Errorf("lsp: %w", err)
@@ -641,6 +655,7 @@ func (m *Manager) startServer(ctx context.Context, lang *Language, initOpts, set
 	if lang.Env != nil {
 		p.Env = lang.Env(ws)
 	}
+	p.Env = append(p.Env, toolchainEnv...)
 	if debug {
 		p.Stderr = &stderrLogger{name: lang.Name}
 	}
@@ -670,6 +685,7 @@ func (m *Manager) startServer(ctx context.Context, lang *Language, initOpts, set
 	debugf(debug, lang.Name, "started %s (pid %d) in %s, %s", strings.Join(lang.Command, " "), cmd.Process.Pid, m.root, under)
 	kill := supervise(cmd, lang.Name, debug)
 	client := newClient(lang.Name, stdin, stdout, kill, settings)
+	client.expectStatus = lang.ServerStatus
 	initStart := time.Now()
 	if err := client.Initialize(m.root, initOpts); err != nil {
 		client.Close()
