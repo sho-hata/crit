@@ -287,7 +287,7 @@ var languages = []*Language{
 		// .cargo/config.toml names (a rustc-wrapper): tree code, which is why
 		// a PR review offers no server without the sandbox.
 		IDByExt:        map[string]string{"rs": "rust"},
-		SparsePatterns: []string{"*.rs", "Cargo.toml", "Cargo.lock"},
+		SparsePatterns: []string{"*.rs", "Cargo.toml", "Cargo.lock", "rust-project.json", ".rust-project.json"},
 		InitOptions:    rustInitOptions,
 		Env:            rustEnv,
 		Toolchain:      rustToolchain,

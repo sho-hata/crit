@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sho-hata/crit/internal/sandbox"
+	"github.com/sho-hata/crit/internal/vcs"
 )
 
 const rustMainSource = `fn main() {
@@ -188,4 +190,60 @@ func TestRealRustIgnoresTreeToolchain(t *testing.T) {
 	if ran, err := os.ReadFile(toolRan); err == nil {
 		t.Errorf("a toolchain binary from the tree ran: %q", ran)
 	}
+}
+
+// A project without Cargo describes its crate graph in rust-project.json, so
+// the range-focus checkout has to carry it or no definition crosses a crate.
+func TestRealRustSparseCheckoutKeepsProjectJSON(t *testing.T) {
+	t.Parallel()
+	requireRealRustAnalyzer(t)
+
+	const mainSource = "fn main() { greet::greet(); }\n"
+	line, char := sourcePos(mainSource, "greet();")
+	for _, manifest := range []string{"rust-project.json", ".rust-project.json"} {
+		t.Run(manifest, func(t *testing.T) {
+			t.Parallel()
+			repo := t.TempDir()
+			writeTree(t, repo, map[string]string{
+				manifest: `{"crates":[{"root_module":"greet/lib.rs","edition":"2021","deps":[]},` +
+					`{"root_module":"app/main.rs","edition":"2021","deps":[{"crate":0,"name":"greet"}]}]}`,
+				"greet/lib.rs": "pub fn greet() {}\n",
+				"app/main.rs":  mainSource,
+			})
+			dir := sparseCheckout(t, repo, "app/main.rs")
+
+			m := NewManager(dir, "", t.TempDir(), context.Background())
+			t.Cleanup(m.Shutdown)
+			locs, err := m.Definition(filepath.Join(dir, "app", "main.rs"), line, char)
+			if err != nil {
+				t.Fatalf("Definition(greet): %v", err)
+			}
+			if len(locs) != 1 || !strings.HasSuffix(filepath.ToSlash(locs[0].Path), "greet/lib.rs") {
+				t.Errorf("Definition(greet) = %v, want greet/lib.rs", locs)
+			}
+		})
+	}
+}
+
+// sparseCheckout commits repo and returns the checkout range focus would
+// build for a review of file.
+func sparseCheckout(t *testing.T, repo, file string) string {
+	t.Helper()
+	git := func(args ...string) string {
+		args = append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)
+		out, err := exec.Command("git", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--quiet")
+	git("add", "--all")
+	git("commit", "--quiet", "--message", "fixture")
+	dir := filepath.Join(t.TempDir(), "worktree")
+	patterns := SparsePatternsForFiles([]string{file}, func(*Language) bool { return true })
+	if err := vcs.AddSparseWorktree(context.Background(), repo, git("rev-parse", "HEAD"), dir, patterns); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
