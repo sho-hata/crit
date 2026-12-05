@@ -83,7 +83,8 @@ type Client struct {
 	// until one arrives.
 	status *serverStatus
 	// expectStatus declares serverStatus in Initialize and makes WaitReady
-	// wait for the first one (Language.ServerStatus). Set before Initialize.
+	// wait for the first one (Language.ServerStatus), for its grace period.
+	// Set before Initialize; cleared by stopExpectingStatus.
 	expectStatus bool
 
 	// settings answers the server's workspace/configuration pulls, keyed by
@@ -280,9 +281,23 @@ func (c *Client) progressState() (seen, busy bool) {
 	}
 	if c.expectStatus {
 		// Progress before the first status may end between two phases.
-		return true, true
+		return false, true
 	}
 	return c.progressSeen, len(c.progressActive) > 0
+}
+
+// stopExpectingStatus gives up on serverStatus when none came within the
+// grace period (a rust-analyzer behind a proxy that drops experimental
+// notifications), so this wait and the later ones go by progress alone.
+// It reports whether the client was still waiting for one.
+func (c *Client) stopExpectingStatus() bool {
+	c.progressMu.Lock()
+	defer c.progressMu.Unlock()
+	if !c.expectStatus || c.status != nil {
+		return false
+	}
+	c.expectStatus = false
+	return true
 }
 
 // WaitReady blocks until the server has finished the startup work it reports
@@ -310,6 +325,12 @@ func (c *Client) WaitReady(grace, timeout time.Duration) {
 			break
 		}
 		if c.Dead() || time.Now().After(deadline) {
+			if c.stopExpectingStatus() {
+				if seen, _ := c.progressState(); seen {
+					c.debugf("wait-ready: no serverStatus within %s, waiting on progress", grace)
+					break
+				}
+			}
 			c.debugf("wait-ready: no progress reported within %s, treating as ready", grace)
 			return
 		}

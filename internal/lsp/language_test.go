@@ -3,12 +3,15 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sho-hata/crit/internal/sandbox"
 )
 
 func TestLanguageForPath(t *testing.T) {
@@ -346,5 +349,78 @@ func TestArgsNameOnlyScratchDirs(t *testing.T) {
 		if dirs == 0 {
 			t.Errorf("%s: Args names no directory", lang.Name)
 		}
+	}
+}
+
+func TestToolchainCacheOfferedAndForgotten(t *testing.T) {
+	lang := &Language{Name: "fake", Command: []string{"crit-fake-lsp-for-toolchain-test"}}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	name := lang.Command[0]
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	var fail error
+	lang.Toolchain = func(Run) ([]string, error) {
+		calls++
+		return []string{"X=1"}, fail
+	}
+	run := func(...string) ([]byte, error) { return nil, nil }
+
+	if !lang.OfferedCached() || calls != 0 {
+		t.Fatalf("OfferedCached = %v after %d Toolchain runs, want true without running it", lang.OfferedCached(), calls)
+	}
+	fail = errors.New("component missing")
+	if _, err := lang.resolveToolchain(time.Now(), run); err == nil {
+		t.Fatal("resolveToolchain succeeded")
+	}
+	if lang.OfferedCached() {
+		t.Error("OfferedCached = true after the Toolchain failed")
+	}
+
+	fail = nil
+	lang.forgetToolchain()
+	for range 2 {
+		if _, err := lang.resolveToolchain(time.Now(), run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 2 {
+		t.Errorf("Toolchain ran %d times, want 2: once to fail, once to succeed, then cached", calls)
+	}
+	lang.forgetToolchain()
+	if _, err := lang.resolveToolchain(time.Now(), run); err != nil || calls != 3 {
+		t.Errorf("after forgetToolchain: %v, %d runs; want a new run", err, calls)
+	}
+}
+
+// A language that NeedsSandbox (Rust) is offered exactly where a backend
+// runs: on Linux CI the unit run checks the refusal, on macOS the offer.
+func TestNeedsSandboxOfferedOnlyWithBackend(t *testing.T) {
+	lang := &Language{Name: "fake", Command: []string{"crit-fake-lsp-for-sandbox-test"}, NeedsSandbox: true}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	name := lang.Command[0]
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := sandbox.Detect().Name != ""
+	m := NewManager(t.TempDir(), "", t.TempDir(), context.Background())
+	t.Cleanup(m.Shutdown)
+	if got := m.Offers(lang); got != want {
+		t.Errorf("Offers = %v, want %v (backend %+v)", got, want, sandbox.Detect())
+	}
+	if got := lang.OfferedCached(); got != want {
+		t.Errorf("OfferedCached = %v, want %v", got, want)
+	}
+	if !LanguageForPath("x.rs").NeedsSandbox {
+		t.Error("rust does not declare NeedsSandbox")
 	}
 }

@@ -28,6 +28,21 @@ func TestRustEnvKeepsBuildOutputInScratch(t *testing.T) {
 	}
 }
 
+// An empty RUSTC_WRAPPER (or CARGO_BUILD_RUSTC_WRAPPER) overrides a
+// build.rustc-wrapper from any .cargo/config.toml and means no wrapper.
+func TestRustEnvEmptiesCargoWrappers(t *testing.T) {
+	t.Parallel()
+	env := rustEnv(Workspace{Root: "/repo", Scratch: "/scratch/rust"})
+	for _, want := range []string{
+		"RUSTC_WRAPPER=", "RUSTC_WORKSPACE_WRAPPER=",
+		"CARGO_BUILD_RUSTC_WRAPPER=", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=",
+	} {
+		if !slices.Contains(env, want) {
+			t.Errorf("rustEnv = %v, want %q", env, want)
+		}
+	}
+}
+
 func TestCargoRegistrySrcFollowsCargoHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CARGO_HOME", home)
@@ -51,7 +66,10 @@ func TestRustToolchainPinsTheDefaultSysroot(t *testing.T) {
 		failing string
 		want    []string
 	}{
-		{name: "installed", want: []string{"RUSTUP_TOOLCHAIN=/rustup/toolchains/stable"}},
+		{name: "installed", want: []string{
+			"RUSTUP_TOOLCHAIN=/rustup/toolchains/stable",
+			"RUSTC=" + filepath.Join("/rustup/toolchains/stable", "bin", "rustc"),
+		}},
 		{name: "component missing", failing: "rust-analyzer"},
 		{name: "no rustc", failing: "rustc"},
 	} {

@@ -223,6 +223,9 @@ func requireRealLanguage(tb testing.TB, lang *Language) {
 	if os.Getenv("CRIT_REQUIRE_SANDBOX") != "" && sandbox.Detect().Name == "" {
 		tb.Fatalf("CRIT_REQUIRE_SANDBOX is set and there is no backend: %s", sandbox.Detect().Reason)
 	}
+	if lang.NeedsSandbox && sandbox.Detect().Name == "" {
+		tb.Skipf("%s is offered only under a sandbox (the sandbox-macos job runs it): %s", lang.Name, sandbox.Detect().Reason)
+	}
 }
 
 // snapshotTree is every file under dir with its content: the servers run

@@ -18,9 +18,23 @@ func rustInitOptions(Workspace, string) map[string]any {
 	}
 }
 
-// rustEnv points cargo's build output at the scratch, not <root>/target.
+// rustEnv points cargo's build output at the scratch, not <root>/target, and
+// empties the wrappers a .cargo/config.toml can name: cargo runs them for
+// every cargo metadata rust-analyzer starts, even its rustc -vV. An empty
+// value overrides the config and means no wrapper; both spellings are set, as
+// either one outranks the config. Without a sandbox this is what keeps a
+// tree's wrapper from running; with one it also keeps a reviewer's global
+// wrapper (sccache, which the sandbox cuts off from its server and cache)
+// from failing every load.
 func rustEnv(ws Workspace) []string {
-	return []string{"CARGO_TARGET_DIR=" + filepath.Join(ws.Scratch, "target"), "CARGO_NET_OFFLINE=true"}
+	return []string{
+		"CARGO_TARGET_DIR=" + filepath.Join(ws.Scratch, "target"),
+		"CARGO_NET_OFFLINE=true",
+		"RUSTC_WRAPPER=",
+		"RUSTC_WORKSPACE_WRAPPER=",
+		"CARGO_BUILD_RUSTC_WRAPPER=",
+		"CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=",
+	}
 }
 
 // rustToolchain pins rustup to the toolchain the reviewer's default resolves
@@ -29,6 +43,8 @@ func rustEnv(ws Workspace) []string {
 // toolchain binary in the tree to exec, a channel not installed is
 // downloaded, and std would come from a sysroot rustExtraRoots does not
 // cover. RUSTUP_TOOLCHAIN outranks the file and accepts the sysroot path.
+// RUSTC names that toolchain's rustc for cargo and rust-analyzer, outranking
+// a build.rustc in the tree's .cargo/config.toml.
 //
 // rustup also installs a rust-analyzer proxy whether or not the toolchain
 // has the component, which fails every start; --version fails the same way.
@@ -40,7 +56,7 @@ func rustToolchain(run Run) ([]string, error) {
 	if _, err := run("rust-analyzer", "--version"); err != nil {
 		return nil, fmt.Errorf("rust-analyzer --version: %w", err)
 	}
-	return []string{"RUSTUP_TOOLCHAIN=" + sysroot}, nil
+	return []string{"RUSTUP_TOOLCHAIN=" + sysroot, "RUSTC=" + filepath.Join(sysroot, "bin", "rustc")}, nil
 }
 
 func rustSysroot(run Run) (string, error) {

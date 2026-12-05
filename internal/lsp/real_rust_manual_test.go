@@ -61,16 +61,6 @@ func writeRustCanary(t *testing.T, dir, marker string, extra map[string]string) 
 	return filepath.Join(dir, "src", "main.rs")
 }
 
-func requireRealRustAnalyzer(t *testing.T) {
-	t.Helper()
-	if os.Getenv("CRIT_LSP_REAL") == "" {
-		t.Skip("set CRIT_LSP_REAL=1 to run against a real rust-analyzer")
-	}
-	if !LanguageForPath("x.rs").Available() {
-		t.Fatal("rust-analyzer not on PATH")
-	}
-}
-
 func rustHoverStd(t *testing.T, m *Manager, mainRS string) {
 	t.Helper()
 	got, err := m.Hover(mainRS, rustStringLine, rustStringChar)
@@ -91,7 +81,7 @@ func rustHoverStd(t *testing.T, m *Manager, mainRS string) {
 
 func TestRealRustNeverRunsBuildScripts(t *testing.T) {
 	t.Parallel()
-	requireRealRustAnalyzer(t)
+	requireRealLanguage(t, LanguageForPath("x.rs"))
 
 	dir, scratchBase := t.TempDir(), t.TempDir()
 	marker := filepath.Join(rustScratch(t, dir, scratchBase), "build-script-ran")
@@ -111,38 +101,41 @@ func TestRealRustNeverRunsBuildScripts(t *testing.T) {
 	}
 }
 
-// A .cargo/config.toml in the tree names programs cargo runs: here a
-// rustc-wrapper, which runs on every cargo metadata rust-analyzer starts, with
-// build scripts off or not. Only the sandbox keeps it from running.
-func TestRealRustSandboxContainsCargoConfig(t *testing.T) {
+// A .cargo/config.toml in the tree names programs cargo runs on every cargo
+// metadata rust-analyzer starts, build scripts off or not: a rustc-wrapper and
+// a rustc. rustEnv and rustToolchain override both, sandbox or not. The
+// programs live outside the tree, where the sandbox would let them run, so
+// the test checks the override rather than the sandbox's exec-deny.
+func TestRealRustIgnoresCargoConfigPrograms(t *testing.T) {
 	t.Parallel()
-	requireRealRustAnalyzer(t)
-	if sandbox.Detect().Name == "" {
-		t.Skip("no sandbox backend: cargo runs the repo's rustc-wrapper")
-	}
+	requireRealLanguage(t, LanguageForPath("x.rs"))
 
-	dir, scratchBase := t.TempDir(), t.TempDir()
+	dir, scratchBase, bin := t.TempDir(), t.TempDir(), t.TempDir()
 	scratch := rustScratch(t, dir, scratchBase)
-	wrapperRan, marker := filepath.Join(scratch, "wrapper-ran"), filepath.Join(scratch, "build-script-ran")
-	wrapper := filepath.Join(dir, "wrap.sh")
-	mainRS := writeRustCanary(t, dir, marker, map[string]string{
-		"wrap.sh":            "#!/bin/sh\necho ran >> " + wrapperRan + "\nexec \"$@\"\n",
-		".cargo/config.toml": "[build]\nrustc-wrapper = " + strconv.Quote(filepath.ToSlash(wrapper)) + "\n",
+	ran, marker := filepath.Join(scratch, "config-program-ran"), filepath.Join(scratch, "build-script-ran")
+	wrapper, rustc := filepath.Join(bin, "wrap.sh"), filepath.Join(bin, "rustc.sh")
+	writeTree(t, bin, map[string]string{
+		"wrap.sh":  "#!/bin/sh\necho wrapper >> " + ran + "\nexec \"$@\"\n",
+		"rustc.sh": "#!/bin/sh\necho rustc >> " + ran + "\nexec rustc \"$@\"\n",
 	})
-	if err := os.Chmod(wrapper, 0o755); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{wrapper, rustc} {
+		if err := os.Chmod(f, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
+	mainRS := writeRustCanary(t, dir, marker, map[string]string{
+		".cargo/config.toml": "[build]\nrustc-wrapper = " + strconv.Quote(filepath.ToSlash(wrapper)) +
+			"\nrustc = " + strconv.Quote(filepath.ToSlash(rustc)) + "\n",
+	})
 
 	m := NewManager(dir, "", scratchBase, context.Background())
 	t.Cleanup(m.Shutdown)
-	if _, err := m.Hover(mainRS, rustStringLine, rustStringChar); err != nil {
-		t.Fatalf("Hover: %v", err)
-	}
+	rustHoverStd(t, m, mainRS)
 	m.Shutdown()
 
-	for _, f := range []string{wrapperRan, marker} {
-		if ran, err := os.ReadFile(f); err == nil {
-			t.Errorf("%s was written under the sandbox: %q", f, ran)
+	for _, f := range []string{ran, marker} {
+		if got, err := os.ReadFile(f); err == nil {
+			t.Errorf("%s was written: %q", f, got)
 		}
 	}
 }
@@ -153,7 +146,7 @@ func TestRealRustSandboxContainsCargoConfig(t *testing.T) {
 // nothing from the tree runs, and std resolves under the $RUST_SRC peek root.
 func TestRealRustIgnoresTreeToolchain(t *testing.T) {
 	t.Parallel()
-	requireRealRustAnalyzer(t)
+	requireRealLanguage(t, LanguageForPath("x.rs"))
 
 	dir, scratchBase := t.TempDir(), t.TempDir()
 	scratch := rustScratch(t, dir, scratchBase)
@@ -196,7 +189,7 @@ func TestRealRustIgnoresTreeToolchain(t *testing.T) {
 // the range-focus checkout has to carry it or no definition crosses a crate.
 func TestRealRustSparseCheckoutKeepsProjectJSON(t *testing.T) {
 	t.Parallel()
-	requireRealRustAnalyzer(t)
+	requireRealLanguage(t, LanguageForPath("x.rs"))
 
 	const mainSource = "fn main() { greet::greet(); }\n"
 	line, char := sourcePos(mainSource, "greet();")

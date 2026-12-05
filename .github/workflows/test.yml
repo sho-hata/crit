@@ -366,6 +366,18 @@ jobs:
         env:
           CRIT_REQUIRE_SANDBOX: 1
 
+      - name: Install rust-analyzer
+        run: bash scripts/install-rust-analyzer.sh
+
+      - name: Run the Rust real-server tests under seatbelt
+        # Rust is offered only under a sandbox (Language.NeedsSandbox), so
+        # lsp-real on Linux skips it and this job runs it.
+        timeout-minutes: 10
+        run: go test -run 'TestRealRust|TestRealContract/rust' -count=1 -v -timeout 9m ./internal/lsp/
+        env:
+          CRIT_LSP_REAL: 1
+          CRIT_REQUIRE_SANDBOX: 1
+
   unit-windows:
     runs-on: windows-2025-vs2026
     # Windows pays a per-process tax (git, go build, crit.exe spawns) on every

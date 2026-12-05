@@ -222,7 +222,7 @@ const startupProgressGrace = 10 * time.Second
 // readyGrace is how long WaitReady waits for lang's server to report work
 // after absPath is opened.
 func (m *Manager) readyGrace(lang *Language, absPath string) time.Duration {
-	if lang.StartupProgress != nil && lang.StartupProgress(m.root, absPath) {
+	if lang.ServerStatus || lang.StartupProgress != nil && lang.StartupProgress(m.root, absPath) {
 		return startupProgressGrace
 	}
 	return progressGrace
@@ -543,10 +543,10 @@ func (m *Manager) PeekRoots() []PeekRoot {
 	return roots
 }
 
-// Offers reports whether lang's server can run here: its binary is on PATH
-// and its Toolchain resolves.
+// Offers reports whether lang's server can run here: its binary is on PATH,
+// a sandbox confines it if it NeedsSandbox, and its Toolchain resolves.
 func (m *Manager) Offers(lang *Language) bool {
-	if !lang.Available() {
+	if !lang.Available() || !lang.sandboxOK() {
 		return false
 	}
 	_, err := lang.resolveToolchain(time.Now(), m.run(lang))
@@ -638,6 +638,9 @@ func (m *Manager) startServer(ctx context.Context, lang *Language, initOpts, set
 	if !lang.Available() {
 		return nil, fmt.Errorf("lsp: %s not found on PATH", lang.Command[0])
 	}
+	if !lang.sandboxOK() {
+		return nil, fmt.Errorf("lsp: %s runs only under a sandbox, and none is available: %s", lang.Name, sandbox.Detect().Reason)
+	}
 	toolchainEnv, err := lang.resolveToolchain(time.Now(), m.run(lang))
 	if err != nil {
 		return nil, fmt.Errorf("lsp: %s: %w", lang.Name, err)
@@ -679,6 +682,7 @@ func (m *Manager) startServer(ctx context.Context, lang *Language, initOpts, set
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		lang.forgetToolchain()
 		return nil, fmt.Errorf("lsp: starting %s: %w", lang.Command[0], err)
 	}
 	under := m.confinement(ws.Scratch)
@@ -689,6 +693,7 @@ func (m *Manager) startServer(ctx context.Context, lang *Language, initOpts, set
 	initStart := time.Now()
 	if err := client.Initialize(m.root, initOpts); err != nil {
 		client.Close()
+		lang.forgetToolchain()
 		return nil, fmt.Errorf("lsp: initializing %s (%s): %w", lang.Command[0], under, err)
 	}
 	debugf(debug, lang.Name, "initialized in %s", roundDuration(time.Since(initStart)))

@@ -26,7 +26,6 @@ DART_VERSION=3.13.5
 JDTLS_VERSION=1.61.0
 JDTLS_TIMESTAMP=202609031315
 JDTLS_SHA256=338e7e73d61836651ba2453919a0d34fa763eb4e7c03342092309bffb8934c64
-RUST_ANALYZER_VERSION=2026-11-23
 
 BIN="${1:-$HOME/.local/lsp/bin}"
 mkdir -p "$BIN"
@@ -81,25 +80,7 @@ mkdir -p "$BIN/jdt-language-server"
 tar -xzf "$tmp/$jdtls_tgz" -C "$BIN/jdt-language-server"
 ln -sf "$BIN/jdt-language-server/bin/jdtls" "$BIN/jdtls"
 
-case "$os/$arch" in
-  linux/amd64) ra_target=x86_64-unknown-linux-gnu ra_sha=99748126069cc1360e2729e45ae7b563a2b885def41c0d600de8e5977a7adf13 ;;
-  linux/arm64) ra_target=aarch64-unknown-linux-gnu ra_sha=cf7e9c2cd34540da92473d47f0866c9515425da01116e7aaca988c9b19408285 ;;
-  darwin/amd64) ra_target=x86_64-apple-darwin ra_sha=4673e51749f937567b77813ef12621b6e11e6ba9c1b591c58f8a98fbbc9f5bac ;;
-  darwin/arm64) ra_target=aarch64-apple-darwin ra_sha=9d996784c9bc811642edd9d993c8c85e12c7111463a8e426d5e74c27da1bc0a5 ;;
-esac
-ragz="rust-analyzer-${ra_target}.gz"
-curl -fsSL -o "$tmp/$ragz" \
-  "https://github.com/rust-lang/rust-analyzer/releases/download/${RUST_ANALYZER_VERSION}/${ragz}"
-echo "${ra_sha}  $tmp/$ragz" | shasum -a 256 -c -
-gunzip -c "$tmp/$ragz" >"$BIN/rust-analyzer"
-chmod +x "$BIN/rust-analyzer"
-
-# rust-analyzer reads the standard library from the rust-src component, and
-# crit runs cargo offline, so the library's own dependencies are fetched here
-# (what an editor's rust-analyzer would have downloaded on first use).
-rustup component add rust-src
-rust_library="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
-RUSTC_BOOTSTRAP=1 cargo fetch --locked --manifest-path "$rust_library/Cargo.toml"
+bash "$(dirname "$0")/install-rust-analyzer.sh" "$BIN"
 
 if [ -n "${GITHUB_PATH:-}" ]; then
   echo "$BIN" >>"$GITHUB_PATH"

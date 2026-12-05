@@ -804,6 +804,46 @@ func TestWaitReadyWaitsForQuiescentStatus(t *testing.T) {
 	}
 }
 
+// A rust-analyzer behind a proxy that drops experimental notifications never
+// sends serverStatus. After the grace period the wait goes by progress:
+// without any it answers at once, not after the whole timeout.
+func TestWaitReadyWithoutServerStatusFallsBackToProgress(t *testing.T) {
+	t.Parallel()
+
+	for _, progress := range []bool{false, true} {
+		t.Run(fmt.Sprintf("progress=%v", progress), func(t *testing.T) {
+			t.Parallel()
+			fs := startFake(nil)
+			defer fs.client.Close()
+			fs.client.expectStatus = true
+			if err := fs.client.Initialize("/tmp/repo", nil); err != nil {
+				t.Fatalf("Initialize: %v", err)
+			}
+			if progress {
+				fs.sendProgress("loading", "begin")
+			}
+			done := make(chan struct{})
+			go func() {
+				fs.client.WaitReady(100*time.Millisecond, 10*time.Second)
+				close(done)
+			}()
+			if progress {
+				select {
+				case <-done:
+					t.Fatal("WaitReady returned while progress was active")
+				case <-time.After(300 * time.Millisecond):
+				}
+				fs.sendProgress("loading", "end")
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("WaitReady kept waiting for a serverStatus that never came")
+			}
+		})
+	}
+}
+
 func TestInitializeDeclaresServerStatusOnlyWhenExpected(t *testing.T) {
 	t.Parallel()
 

@@ -33,7 +33,7 @@ func (s *Server) lspSparsePatterns(sess *Session) []string {
 	for _, f := range sess.Files {
 		paths = append(paths, f.Path)
 	}
-	return lsp.SparsePatternsForFiles(paths, s.lspLangAvailable())
+	return lsp.SparsePatternsForFiles(paths, s.lspLangOfferedCached())
 }
 
 // Above peekFullFileMaxLines (generated code in the module cache can reach
@@ -139,19 +139,27 @@ func prFocusNeedsSandbox(f Focus, b sandbox.Backend) bool {
 	return f.PRNumber > 0 && b.Name == ""
 }
 
-func (s *Server) lspLangAvailable() func(*lsp.Language) bool {
+// lspLangOfferedCached is lspLangOffered without running the Toolchain
+// check (lsp.Language.OfferedCached), for lspSparsePatterns, which runs under
+// s.lsp.mu: a toolchain already known not to resolve (a rustup proxy without
+// the component) keeps its patterns out of the checkout.
+func (s *Server) lspLangOfferedCached() func(*lsp.Language) bool {
 	if s.lsp.langAvailable != nil {
 		return s.lsp.langAvailable
 	}
-	return (*lsp.Language).Available
+	return (*lsp.Language).OfferedCached
 }
 
-// lspLangOffered is lspLangAvailable plus the language's Toolchain check
-// (lsp.Manager.Offers), which runs helpers through the manager's sandbox.
-// lspSparsePatterns keeps the PATH check: it runs under s.lsp.mu.
+// lspLangOffered is whether a language's server is on PATH and its Toolchain
+// resolves (lsp.Manager.Offers), which runs helpers through the manager's
+// sandbox. Once the daemon is shutting down it answers from the cache rather
+// than build a Manager that nothing would shut down.
 func (s *Server) lspLangOffered() func(*lsp.Language) bool {
 	if s.lsp.langAvailable != nil {
 		return s.lsp.langAvailable
+	}
+	if s.effectiveCtx().Err() != nil {
+		return (*lsp.Language).OfferedCached
 	}
 	return s.lspManager().Offers
 }
