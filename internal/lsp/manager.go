@@ -222,7 +222,7 @@ const startupProgressGrace = 10 * time.Second
 // readyGrace is how long WaitReady waits for lang's server to report work
 // after absPath is opened.
 func (m *Manager) readyGrace(lang *Language, absPath string) time.Duration {
-	if lang.StartupProgress != nil && lang.StartupProgress(m.root, absPath) {
+	if lang.ServerStatus || lang.StartupProgress != nil && lang.StartupProgress(m.root, absPath) {
 		return startupProgressGrace
 	}
 	return progressGrace
@@ -543,6 +543,16 @@ func (m *Manager) PeekRoots() []PeekRoot {
 	return roots
 }
 
+// Offers reports whether lang's server can run here: its binary is on PATH,
+// a sandbox confines it if it NeedsSandbox, and its Toolchain resolves.
+func (m *Manager) Offers(lang *Language) bool {
+	if !lang.Available() || !lang.sandboxOK() {
+		return false
+	}
+	_, err := lang.resolveToolchain(time.Now(), m.run(lang))
+	return err == nil
+}
+
 // run confines a language's helper commands (go env, npm root -g, python3)
 // like its server, with cwd in its scratch rather than the tree.
 func (m *Manager) run(lang *Language) Run {
@@ -628,6 +638,13 @@ func (m *Manager) startServer(ctx context.Context, lang *Language, initOpts, set
 	if !lang.Available() {
 		return nil, fmt.Errorf("lsp: %s not found on PATH", lang.Command[0])
 	}
+	if !lang.sandboxOK() {
+		return nil, fmt.Errorf("lsp: %s runs only under a sandbox, and none is available: %s", lang.Name, sandbox.Detect().Reason)
+	}
+	toolchainEnv, err := lang.resolveToolchain(time.Now(), m.run(lang))
+	if err != nil {
+		return nil, fmt.Errorf("lsp: %s: %w", lang.Name, err)
+	}
 	sb, err := m.sandbox()
 	if err != nil {
 		return nil, fmt.Errorf("lsp: %w", err)
@@ -641,6 +658,7 @@ func (m *Manager) startServer(ctx context.Context, lang *Language, initOpts, set
 	if lang.Env != nil {
 		p.Env = lang.Env(ws)
 	}
+	p.Env = append(p.Env, toolchainEnv...)
 	if debug {
 		p.Stderr = &stderrLogger{name: lang.Name}
 	}
@@ -664,15 +682,18 @@ func (m *Manager) startServer(ctx context.Context, lang *Language, initOpts, set
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		lang.forgetToolchain()
 		return nil, fmt.Errorf("lsp: starting %s: %w", lang.Command[0], err)
 	}
 	under := m.confinement(ws.Scratch)
 	debugf(debug, lang.Name, "started %s (pid %d) in %s, %s", strings.Join(lang.Command, " "), cmd.Process.Pid, m.root, under)
 	kill := supervise(cmd, lang.Name, debug)
 	client := newClient(lang.Name, stdin, stdout, kill, settings)
+	client.expectStatus = lang.ServerStatus
 	initStart := time.Now()
 	if err := client.Initialize(m.root, initOpts); err != nil {
 		client.Close()
+		lang.forgetToolchain()
 		return nil, fmt.Errorf("lsp: initializing %s (%s): %w", lang.Command[0], under, err)
 	}
 	debugf(debug, lang.Name, "initialized in %s", roundDuration(time.Since(initStart)))

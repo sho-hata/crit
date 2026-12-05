@@ -47,6 +47,8 @@ func (f *fakeLSPProvider) References(string, int, int) ([]lsp.Location, error) {
 }
 
 func (f *fakeLSPProvider) PeekRoots() []lsp.PeekRoot { return f.peekRoots }
+
+func (f *fakeLSPProvider) Offers(*lsp.Language) bool { return true }
 func (f *fakeLSPProvider) Shutdown()                 { f.shutdowns++ }
 
 // newLSPTestServer builds a test server whose session contains main.go and

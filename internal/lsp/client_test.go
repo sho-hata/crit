@@ -756,6 +756,120 @@ func TestWaitReadyWaitsOutReportedWork(t *testing.T) {
 	}
 }
 
+// rust-analyzer loads a workspace in phases, each its own progress token,
+// with moments between them when none is active. Its serverStatus is what
+// says the load is over, and a phase may begin and end before the first
+// status arrives.
+func TestWaitReadyWaitsForQuiescentStatus(t *testing.T) {
+	t.Parallel()
+
+	for _, statusFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("statusFirst=%v", statusFirst), func(t *testing.T) {
+			t.Parallel()
+			fs := startFake(nil)
+			defer fs.client.Close()
+			fs.client.expectStatus = true
+			if err := fs.client.Initialize("/tmp/repo", nil); err != nil {
+				t.Fatalf("Initialize: %v", err)
+			}
+			sendStatus := func(quiescent bool) {
+				fs.send(map[string]any{"jsonrpc": "2.0", "method": "experimental/serverStatus", "params": map[string]any{
+					"health": "ok", "quiescent": quiescent,
+				}})
+			}
+			if statusFirst {
+				sendStatus(false)
+			}
+			fs.sendProgress("fetching", "begin")
+			fs.sendProgress("fetching", "end")
+
+			done := make(chan struct{})
+			go func() {
+				fs.client.WaitReady(time.Second, 5*time.Second)
+				close(done)
+			}()
+			select {
+			case <-done:
+				t.Fatal("WaitReady returned between two loading phases")
+			case <-time.After(200 * time.Millisecond):
+			}
+
+			sendStatus(true)
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("WaitReady did not return once the server was quiescent")
+			}
+		})
+	}
+}
+
+// A rust-analyzer behind a proxy that drops experimental notifications never
+// sends serverStatus. After the grace period the wait goes by progress:
+// without any it answers at once, not after the whole timeout.
+func TestWaitReadyWithoutServerStatusFallsBackToProgress(t *testing.T) {
+	t.Parallel()
+
+	for _, progress := range []bool{false, true} {
+		t.Run(fmt.Sprintf("progress=%v", progress), func(t *testing.T) {
+			t.Parallel()
+			fs := startFake(nil)
+			defer fs.client.Close()
+			fs.client.expectStatus = true
+			if err := fs.client.Initialize("/tmp/repo", nil); err != nil {
+				t.Fatalf("Initialize: %v", err)
+			}
+			if progress {
+				fs.sendProgress("loading", "begin")
+			}
+			done := make(chan struct{})
+			go func() {
+				fs.client.WaitReady(100*time.Millisecond, 10*time.Second)
+				close(done)
+			}()
+			if progress {
+				select {
+				case <-done:
+					t.Fatal("WaitReady returned while progress was active")
+				case <-time.After(300 * time.Millisecond):
+				}
+				fs.sendProgress("loading", "end")
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("WaitReady kept waiting for a serverStatus that never came")
+			}
+		})
+	}
+}
+
+func TestInitializeDeclaresServerStatusOnlyWhenExpected(t *testing.T) {
+	t.Parallel()
+
+	for _, expect := range []bool{true, false} {
+		var caps map[string]any
+		fs := startFake(func(method string, params json.RawMessage) any {
+			if method == "initialize" {
+				var p struct {
+					Capabilities map[string]any `json:"capabilities"`
+				}
+				_ = json.Unmarshal(params, &p)
+				caps = p.Capabilities
+			}
+			return nil
+		})
+		fs.client.expectStatus = expect
+		if err := fs.client.Initialize("/tmp/repo", nil); err != nil {
+			t.Fatalf("Initialize: %v", err)
+		}
+		fs.client.Close()
+		if _, ok := caps["experimental"]; ok != expect {
+			t.Errorf("expectStatus=%v: experimental capability declared = %v", expect, ok)
+		}
+	}
+}
+
 func TestWaitReadyProceedsWhenServerReportsNothing(t *testing.T) {
 	t.Parallel()
 

@@ -79,6 +79,13 @@ type Client struct {
 	progressMu     sync.Mutex
 	progressActive map[string]bool
 	progressSeen   bool
+	// status is the last experimental/serverStatus (rust-analyzer), nil
+	// until one arrives.
+	status *serverStatus
+	// expectStatus declares serverStatus in Initialize and makes WaitReady
+	// wait for the first one (Language.ServerStatus), for its grace period.
+	// Set before Initialize; cleared by stopExpectingStatus.
+	expectStatus bool
 
 	// settings answers the server's workspace/configuration pulls, keyed by
 	// section name.
@@ -196,8 +203,11 @@ func (c *Client) dispatch(msg jsonrpcMessage) {
 		if msg.ID != nil {
 			c.respondToServerRequest(msg)
 		}
-		if msg.Method == "$/progress" {
+		switch msg.Method {
+		case "$/progress":
 			c.trackProgress(msg.Params)
+		case "experimental/serverStatus":
+			c.trackStatus(msg.Params)
 		}
 		// Other notifications (window/showMessage, publishDiagnostics, ...)
 		// are intentionally ignored.
@@ -245,10 +255,49 @@ func (c *Client) trackProgress(params json.RawMessage) {
 	}
 }
 
+// serverStatus is rust-analyzer's experimental/serverStatus. Its phases
+// (cargo metadata, crate graph, sysroot scan) are separate progress tokens
+// with gaps between them, so no progress may be active while the workspace
+// is still unloaded; quiescent is the one signal that spans them all.
+type serverStatus struct {
+	Quiescent bool `json:"quiescent"`
+}
+
+func (c *Client) trackStatus(params json.RawMessage) {
+	var st serverStatus
+	if err := json.Unmarshal(params, &st); err != nil {
+		return
+	}
+	c.progressMu.Lock()
+	defer c.progressMu.Unlock()
+	c.status = &st
+}
+
 func (c *Client) progressState() (seen, busy bool) {
 	c.progressMu.Lock()
 	defer c.progressMu.Unlock()
+	if c.status != nil {
+		return true, !c.status.Quiescent
+	}
+	if c.expectStatus {
+		// Progress before the first status may end between two phases.
+		return false, true
+	}
 	return c.progressSeen, len(c.progressActive) > 0
+}
+
+// stopExpectingStatus gives up on serverStatus when none came within the
+// grace period (a rust-analyzer behind a proxy that drops experimental
+// notifications), so this wait and the later ones go by progress alone.
+// It reports whether the client was still waiting for one.
+func (c *Client) stopExpectingStatus() bool {
+	c.progressMu.Lock()
+	defer c.progressMu.Unlock()
+	if !c.expectStatus || c.status != nil {
+		return false
+	}
+	c.expectStatus = false
+	return true
 }
 
 // WaitReady blocks until the server has finished the startup work it reports
@@ -276,6 +325,12 @@ func (c *Client) WaitReady(grace, timeout time.Duration) {
 			break
 		}
 		if c.Dead() || time.Now().After(deadline) {
+			if c.stopExpectingStatus() {
+				if seen, _ := c.progressState(); seen {
+					c.debugf("wait-ready: no serverStatus within %s, waiting on progress", grace)
+					break
+				}
+			}
 			c.debugf("wait-ready: no progress reported within %s, treating as ready", grace)
 			return
 		}
@@ -429,6 +484,9 @@ func (c *Client) Initialize(rootDir string, initOpts map[string]any) error {
 			"definition": map[string]any{},
 			"references": map[string]any{},
 		},
+	}
+	if c.expectStatus {
+		caps["experimental"] = map[string]any{"serverStatusNotification": true}
 	}
 	if len(c.settings) > 0 {
 		caps["workspace"] = map[string]any{"configuration": true}

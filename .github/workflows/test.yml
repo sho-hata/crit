@@ -214,7 +214,7 @@ jobs:
         run: bash scripts/install-lsp-servers.sh
 
       - name: Run real-server tests
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: go test -run 'TestReal' -count=1 -v ./internal/lsp/
         env:
           CRIT_LSP_REAL: 1
@@ -253,7 +253,9 @@ jobs:
         run: bash scripts/install-lsp-servers.sh
 
       - name: Run LSP benchmarks (base vs PR head, interleaved)
-        timeout-minutes: 15
+        # Each round starts every server cold three times on both sides, so
+        # the step grows with every language the registry gains.
+        timeout-minutes: 30
         # Same base resolution as the bench job.
         run: |
           BASE_SHA="${{ github.event.pull_request.base.sha }}"
@@ -362,6 +364,18 @@ jobs:
         timeout-minutes: 5
         run: go test ./internal/sandbox/... ./internal/lsp/ -count=1 -v -timeout 4m
         env:
+          CRIT_REQUIRE_SANDBOX: 1
+
+      - name: Install rust-analyzer
+        run: bash scripts/install-rust-analyzer.sh
+
+      - name: Run the Rust real-server tests under seatbelt
+        # Rust is offered only under a sandbox (Language.NeedsSandbox), so
+        # lsp-real on Linux skips it and this job runs it.
+        timeout-minutes: 10
+        run: go test -run 'TestRealRust|TestRealContract/rust' -count=1 -v -timeout 9m ./internal/lsp/
+        env:
+          CRIT_LSP_REAL: 1
           CRIT_REQUIRE_SANDBOX: 1
 
   unit-windows:

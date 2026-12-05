@@ -33,7 +33,7 @@ func (s *Server) lspSparsePatterns(sess *Session) []string {
 	for _, f := range sess.Files {
 		paths = append(paths, f.Path)
 	}
-	return lsp.SparsePatternsForFiles(paths, s.lspLangAvailable())
+	return lsp.SparsePatternsForFiles(paths, s.lspLangOfferedCached())
 }
 
 // Above peekFullFileMaxLines (generated code in the module cache can reach
@@ -60,6 +60,7 @@ type lspProvider interface {
 	Definition(absPath string, line, character int) ([]lsp.Location, error)
 	References(absPath string, line, character int) ([]lsp.Location, error)
 	PeekRoots() []lsp.PeekRoot
+	Offers(*lsp.Language) bool
 	Shutdown()
 }
 
@@ -119,7 +120,7 @@ func (s *Server) lspAvailable() bool {
 	if prFocusNeedsSandbox(focus, s.lspBackend()) {
 		return false
 	}
-	return lsp.Any(s.lspLangAvailable())
+	return lsp.Any(s.lspLangOffered())
 }
 
 // lspFocus is one consistent copy of the focus: SetFocus replaces it under
@@ -138,11 +139,29 @@ func prFocusNeedsSandbox(f Focus, b sandbox.Backend) bool {
 	return f.PRNumber > 0 && b.Name == ""
 }
 
-func (s *Server) lspLangAvailable() func(*lsp.Language) bool {
+// lspLangOfferedCached is lspLangOffered without running the Toolchain
+// check (lsp.Language.OfferedCached), for lspSparsePatterns, which runs under
+// s.lsp.mu: a toolchain already known not to resolve (a rustup proxy without
+// the component) keeps its patterns out of the checkout.
+func (s *Server) lspLangOfferedCached() func(*lsp.Language) bool {
 	if s.lsp.langAvailable != nil {
 		return s.lsp.langAvailable
 	}
-	return (*lsp.Language).Available
+	return (*lsp.Language).OfferedCached
+}
+
+// lspLangOffered is whether a language's server is on PATH and its Toolchain
+// resolves (lsp.Manager.Offers), which runs helpers through the manager's
+// sandbox. Once the daemon is shutting down it answers from the cache rather
+// than build a Manager that nothing would shut down.
+func (s *Server) lspLangOffered() func(*lsp.Language) bool {
+	if s.lsp.langAvailable != nil {
+		return s.lsp.langAvailable
+	}
+	if s.effectiveCtx().Err() != nil {
+		return (*lsp.Language).OfferedCached
+	}
+	return s.lspManager().Offers
 }
 
 // lspExtensions is sent via /api/config so the frontend only offers LSP on
@@ -151,7 +170,7 @@ func (s *Server) lspExtensions() []string {
 	if !s.lspAvailable() {
 		return nil
 	}
-	return lsp.Extensions(s.lspLangAvailable())
+	return lsp.Extensions(s.lspLangOffered())
 }
 
 func rangeLSPSupported(sess *Session) bool {
@@ -431,7 +450,7 @@ func (s *Server) parseLSPParams(w http.ResponseWriter, r *http.Request) (absPath
 	}
 	// Uninstalled is a client error; letting it reach startServer would
 	// surface as a misleading 502.
-	if !s.lspLangAvailable()(lang) {
+	if !s.lspLangOffered()(lang) {
 		http.Error(w, "no language server installed for this file type", http.StatusBadRequest)
 		return "", 0, 0, false
 	}

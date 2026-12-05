@@ -73,6 +73,12 @@ type Language struct {
 	// wait would only sit out its grace period. Don't set it for a server that
 	// answers from a half-built project.
 	SkipReadyWait bool
+	// ServerStatus declares experimental/serverStatus (rust-analyzer), and
+	// the ready wait then lasts until a status says quiescent: the server's
+	// load phases are separate progress tokens with gaps between them. The
+	// first status gets startupProgressGrace to arrive; without one the wait
+	// goes by progress, as for any other server.
+	ServerStatus bool
 	// OpenSessionFile reports whether the Manager should open absPath, a
 	// review file of this language, next to each request
 	// (Manager.SetSessionFiles); nil opens none. It is for a server that only
@@ -108,6 +114,17 @@ type Language struct {
 	// Env adds server environment, used to steer a tool's writes into
 	// ws.Scratch (GOCACHE). It may not set PATH, HOME or the temp dirs.
 	Env func(ws Workspace) []string
+	// NeedsSandbox keeps the language off where no sandbox backend runs: its
+	// server writes into the tree under review in a way no setting turns off,
+	// and only the sandbox's write-deny stops it (rust-analyzer's cargo
+	// metadata writes a missing or stale Cargo.lock). Unlike the PR-review
+	// rule, this holds for working-tree and --range reviews too.
+	NeedsSandbox bool
+	// Toolchain resolves, through the confined helper runner, the server
+	// environment that depends on the reviewer's toolchain (appended after
+	// Env's). An error means the server cannot run on this machine, so the
+	// language is not offered (Manager.Offers). nil for none.
+	Toolchain func(run Run) ([]string, error)
 	// Args appends server argv that names a directory under ws.Scratch.
 	Args func(ws Workspace) []string
 	// CacheSweep is housekeeping for a server's on-disk cache that the server
@@ -119,6 +136,67 @@ type Language struct {
 	// swept holds the scratch directories already swept: the cache lives in
 	// the scratch, and a focus change moves the server to another one.
 	swept sync.Map
+
+	toolchainMu sync.Mutex
+	toolchain   *toolchainEntry
+}
+
+// toolchainEntry is one Toolchain result. It depends on the machine, not the
+// tree, so it is shared by every Manager: a success is kept while PATH stays
+// the same and the server it pins starts (forgetToolchain), a failure is
+// retried after availableTTL, like a PATH lookup.
+type toolchainEntry struct {
+	path string
+	env  []string
+	err  error
+	at   time.Time
+}
+
+func (l *Language) resolveToolchain(now time.Time, run Run) ([]string, error) {
+	if l.Toolchain == nil {
+		return nil, nil
+	}
+	l.toolchainMu.Lock()
+	defer l.toolchainMu.Unlock()
+	path := os.Getenv("PATH")
+	if c := l.toolchain; c != nil && c.path == path && (c.err == nil || now.Sub(c.at) < availableTTL) {
+		return c.env, c.err
+	}
+	env, err := l.Toolchain(run)
+	l.toolchain = &toolchainEntry{path: path, env: env, err: err, at: now}
+	return env, err
+}
+
+// OfferedCached is Manager.Offers without running anything: Available, unless
+// the last Toolchain result for this PATH is a failure that has not expired.
+// A toolchain not resolved yet counts as offered.
+func (l *Language) OfferedCached() bool {
+	if !l.Available() || !l.sandboxOK() {
+		return false
+	}
+	if l.Toolchain == nil {
+		return true
+	}
+	l.toolchainMu.Lock()
+	defer l.toolchainMu.Unlock()
+	c := l.toolchain
+	return c == nil || c.path != os.Getenv("PATH") || c.err == nil || time.Since(c.at) >= availableTTL
+}
+
+// sandboxOK reports whether the language may run here: one that NeedsSandbox
+// runs only where a backend confines it.
+func (l *Language) sandboxOK() bool {
+	return !l.NeedsSandbox || sandbox.Detect().Name != ""
+}
+
+// forgetToolchain drops the cached Toolchain result, so the next Offers
+// resolves it again: a server that fails to start may have lost the
+// toolchain it was pinned to (rustup toolchain uninstall, a component
+// removed).
+func (l *Language) forgetToolchain() {
+	l.toolchainMu.Lock()
+	defer l.toolchainMu.Unlock()
+	l.toolchain = nil
 }
 
 // sweepCacheOnce starts CacheSweep in the background the first time it is
@@ -240,6 +318,26 @@ var languages = []*Language{
 		Args:           jdtlsArgs,
 		IDByExt:        map[string]string{"java": "java"},
 		SparsePatterns: []string{"*.java"},
+	},
+	{
+		Name:    "rust",
+		Command: []string{"rust-analyzer"},
+		// rustInitOptions keeps build scripts and proc macros from running,
+		// rustToolchain keeps rustup from following the tree's
+		// rust-toolchain.toml, and rustEnv and rustToolchain override the
+		// rustc and wrappers a tree's .cargo/config.toml names. cargo
+		// metadata still writes a missing or stale Cargo.lock into the tree,
+		// with no setting to stop it (cargo.noDeps did not, measured with
+		// 1.81), so only the sandbox's write-deny keeps the tree clean.
+		IDByExt:        map[string]string{"rs": "rust"},
+		SparsePatterns: []string{"*.rs", "Cargo.toml", "Cargo.lock", "rust-project.json", ".rust-project.json"},
+		InitOptions:    rustInitOptions,
+		Env:            rustEnv,
+		NeedsSandbox:   true,
+		Toolchain:      rustToolchain,
+		ServerStatus:   true,
+		LocalEnv:       true,
+		ExtraRoots:     rustExtraRoots,
 	},
 }
 

@@ -6,8 +6,8 @@
 # own; bump them deliberately. typescript stays on 6.x: 7 is the native
 # port and ships no tsserver, which typescript-language-server needs.
 #
-# Requires go, npm, python3 (jdt.ls's launcher) and a JDK 21+ on PATH for
-# jdt.ls. terraform-ls must be a release build (it embeds the provider
+# Requires go, npm, python3 (jdt.ls's launcher), a JDK 21+ on PATH for
+# jdt.ls, and rustup with a Rust 1.94+ toolchain for rust-analyzer. terraform-ls must be a release build (it embeds the provider
 # schemas the tests rely on), so it comes from releases.hashicorp.com rather
 # than `go install`.
 #
@@ -80,6 +80,8 @@ mkdir -p "$BIN/jdt-language-server"
 tar -xzf "$tmp/$jdtls_tgz" -C "$BIN/jdt-language-server"
 ln -sf "$BIN/jdt-language-server/bin/jdtls" "$BIN/jdtls"
 
+bash "$(dirname "$0")/install-rust-analyzer.sh" "$BIN"
+
 if [ -n "${GITHUB_PATH:-}" ]; then
   echo "$BIN" >>"$GITHUB_PATH"
   echo "$NPM_CONFIG_PREFIX/bin" >>"$GITHUB_PATH"
@@ -95,6 +97,8 @@ command -v intelephense
 dart --version
 command -v jdtls
 java -version
+rust-analyzer --version
+rustc --version
 
 if [ -z "${GITHUB_PATH:-}" ]; then
   echo

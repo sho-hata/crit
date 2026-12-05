@@ -147,6 +147,23 @@ var realCases = map[string]realCase{
 		refsMin:   0,
 		blank:     realPos{1, 0},
 	},
+	"rust": {
+		files: map[string]string{
+			"Cargo.toml": "[package]\nname = \"contract\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+			"Cargo.lock": rustLockfile("contract"),
+			"src/greet.rs": "/// Returns a friendly greeting for name.\n" +
+				"pub fn greet(name: &str) -> String {\n    format!(\"Hello, {name}\")\n}\n",
+			"src/main.rs": "mod greet;\n\nfn main() {\n    let s = greet::greet(\"world\");\n    println!(\"{s}\");\n}\n",
+		},
+		file:      "src/main.rs",
+		use:       realPos{3, 19},
+		hoverWant: "friendly greeting",
+		defFile:   "src/greet.rs",
+		defLine:   1,
+		refsAt:    realPos{3, 19},
+		refsMin:   2,
+		blank:     realPos{1, 0},
+	},
 }
 
 // TestRealCasesCoverRegistry is ungated: it fails in the ordinary unit run
@@ -205,6 +222,9 @@ func requireRealLanguage(tb testing.TB, lang *Language) {
 	}
 	if os.Getenv("CRIT_REQUIRE_SANDBOX") != "" && sandbox.Detect().Name == "" {
 		tb.Fatalf("CRIT_REQUIRE_SANDBOX is set and there is no backend: %s", sandbox.Detect().Reason)
+	}
+	if lang.NeedsSandbox && sandbox.Detect().Name == "" {
+		tb.Skipf("%s is offered only under a sandbox (the sandbox-macos job runs it): %s", lang.Name, sandbox.Detect().Reason)
 	}
 }
 
